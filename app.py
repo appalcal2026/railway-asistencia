@@ -682,26 +682,46 @@ def probar_conexion_db():
 # ============================================================
 # NOVEDADES - SECRETARIA
 # ============================================================
-
-@app.route("/api/novedades", methods=["POST"])
+@app.route("/api/novedades", methods=["GET", "POST", "OPTIONS"])
 def gestionar_novedades():
+    if request.method == "OPTIONS":
+        return "", 200
 
+    cursor = None
     try:
         cursor = mysql.connection.cursor()
+
+        if request.method == "GET":
+            cursor.execute("""
+                SELECT id, titulo, descripcion, fecha_creada
+                FROM novedades
+                ORDER BY id DESC
+            """)
+            filas = cursor.fetchall()
+            novedades = [
+                {
+                    "id": fila[0],
+                    "titulo": fila[1],
+                    "descripcion": fila[2],
+                    "fecha_creada": str(fila[3] or "")
+                }
+                for fila in filas
+            ]
+            return jsonify({"novedades": novedades}), 200
 
         datos = request.get_json(silent=True) or {}
         titulo = str(datos.get("titulo") or "").strip()
         descripcion = str(datos.get("descripcion") or "").strip()
 
         if not titulo or not descripcion:
-            return jsonify({
-                "error": "El título y la descripción son obligatorios."
-            }), 400
+            return jsonify({"error": "El título y la descripción son obligatorios."}), 400
+
+        fecha_str = date.today().isoformat()  # Ej: "2026-11-30" (entra perfecto en varchar(20))
 
         cursor.execute("""
             INSERT INTO novedades (titulo, descripcion, fecha_creada)
-            VALUES (%s, %s, CURDATE())
-        """, (titulo, descripcion))
+            VALUES (%s, %s, %s)
+        """, (titulo, descripcion, fecha_str))
         mysql.connection.commit()
         nuevo_id = cursor.lastrowid
 
@@ -711,20 +731,20 @@ def gestionar_novedades():
                 "id": nuevo_id,
                 "titulo": titulo,
                 "descripcion": descripcion,
-                "fecha_creada": date.today()
+                "fecha_creada": fecha_str
             }
         }), 201
 
     except Exception as e:
         mysql.connection.rollback()
         print("ERROR EN /api/novedades:", str(e), flush=True)
-        return jsonify({"error": "Error al procesar la novedad en la base de datos."}), 500
+        return jsonify({"error": f"Error al procesar la novedad: {str(e)}"}), 500
 
     finally:
         if cursor:
             cursor.close()
 
-
+            
 @app.route("/api/novedades/<int:novedad_id>", methods=["DELETE", "OPTIONS"])
 def eliminar_novedad_bd(novedad_id):
     if request.method == "OPTIONS":
