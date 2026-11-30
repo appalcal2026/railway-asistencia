@@ -1,21 +1,18 @@
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify, send_from_directory
 from flask.helpers import make_response
 from flask_mysqldb import MySQL
 from flask_cors import CORS, cross_origin
 from werkzeug.security import check_password_hash
+from werkzeug.utils import secure_filename
 from google.oauth2 import id_token
 from google.auth.transport import requests as google_requests
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 
 from datetime import date
-
-
-# para subir archivos
 import os
-#from werkzeug.utils import secure_filename
-
+import uuid
 import mysql.connector
-import os
+
 
 def get_db_connection():
     return mysql.connector.connect(
@@ -26,11 +23,10 @@ def get_db_connection():
         port=int(os.getenv('MYSQLPORT', 3306))
     )
 
+
 app = Flask(__name__)
 
 app.config['JSON_AS_ASCII'] = False
-
-import os
 
 app.config["MYSQL_HOST"] = os.environ.get("DB_HOST")
 app.config["MYSQL_USER"] = os.environ.get("DB_USER")
@@ -50,11 +46,33 @@ CORS(
 
 DOMINIO_INSTITUCIONAL = "@sagradoalcal.edu.ar"
 
+# ============================================================
+# CONFIGURACIÓN DE SUBIDA DE IMÁGENES (OPCIÓN 1 - UPLOADS)
+# ============================================================
+UPLOAD_FOLDER = os.environ.get("UPLOAD_FOLDER", "uploads")
+EXTENSIONES_PERMITIDAS = {"png", "jpg", "jpeg", "gif", "webp"}
+os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+
+
+def extension_permitida(nombre_archivo):
+    return (
+        "." in nombre_archivo
+        and nombre_archivo.rsplit(".", 1)[1].lower() in EXTENSIONES_PERMITIDAS
+    )
+
+
+@app.route("/uploads/<path:nombre_archivo>", methods=["GET"])
+def servir_imagen_novedad(nombre_archivo):
+    nombre_seguro = secure_filename(nombre_archivo)
+    return send_from_directory(UPLOAD_FOLDER, nombre_seguro)
+
+
 # ==========================================
 # SESIONES DE USUARIO
 # ==========================================
 
 SECRET_KEY = os.environ.get("SECRET_KEY")
+
 
 def crear_token_sesion(user_id):
     if not SECRET_KEY:
@@ -92,6 +110,7 @@ def obtener_usuario_del_token():
 
     except (BadSignature, SignatureExpired):
         return None
+
 
 def obtener_usuario_por_email(email):
     cursor = mysql.connection.cursor()
@@ -145,6 +164,7 @@ def preparar_respuesta_usuario(usuario):
         "rol": validar_rol(usuario[6])
     }
 
+
 def registrar_usuario_institucional_automatico(email, nombre_google="", apellido_google="", password=""):
     """
     Crea automáticamente el perfil, usuario (rol ex_alumno) y registro en ex_alumno
@@ -152,7 +172,6 @@ def registrar_usuario_institucional_automatico(email, nombre_google="", apellido
     """
     cursor = mysql.connection.cursor()
     try:
-        # 1. Buscar el rol de exalumno en la tabla roles
         cursor.execute("""
             SELECT idINT
             FROM roles
@@ -162,26 +181,22 @@ def registrar_usuario_institucional_automatico(email, nombre_google="", apellido
         fila_rol = cursor.fetchone()
         rol_id = int(fila_rol[0]) if fila_rol else 1
 
-        # 2. Derivar nombre y apellido desde el correo si no vienen de Google
         local_part = email.split("@")[0]
         partes = [p.capitalize() for p in local_part.replace("_", ".").split(".") if p]
         nombre = (nombre_google or (partes[0] if len(partes) > 0 else "Usuario")).strip()
         apellido = (apellido_google or (" ".join(partes[1:]) if len(partes) > 1 else "Institucional")).strip()
 
-        # 3. Crear registro en perfil
         cursor.execute("""
             INSERT INTO perfil (es_exalumno, orientacion)
             VALUES (1, NULL)
         """)
         perfil_id = cursor.lastrowid
 
-        # 4. Crear registro en usuario
         cursor.execute("""
             INSERT INTO usuario (nombre, apellido, email, contrasenia, google_email, rol_id, perfil_idperfil)
             VALUES (%s, %s, %s, %s, %s, %s, %s)
         """, (nombre, apellido, email, password or "", email, rol_id, perfil_id))
 
-        # 5. Vincular en ex_alumno
         cursor.execute("""
             INSERT INTO ex_alumno (perfil_idperfil)
             VALUES (%s)
@@ -213,7 +228,6 @@ def insertar_usuario():
     sql = "INSERT INTO Usuarios(nombre, apellido, provincia) values(%s, %s, %s);"
     cursor.execute(sql, (nombre, apellido, provincia))
 
-
     mysql.connection.commit()
 
     cursor.close()
@@ -222,30 +236,27 @@ def insertar_usuario():
     response = jsonify({"resultado":"Agregado nuevo usuario"})
     return response
 
+
 @app.route("/traer_usuarios", methods=["GET"])
 @cross_origin()
 def listar_jugadores():
-    #consulta SQL
     sql = "SELECT idUsuarios, nombre, apellido, provincia FROM Usuarios"
 
-    #crear el cursor
-    cursor = mysql.connection.cursor()#mysql.connect.cursor()
+    cursor = mysql.connection.cursor()
     cursor.execute(sql)
 
     resultado = cursor.fetchall()
 
-    #cerrar la conexión
     cursor.close()
     response = make_response()
 
-    if resultado == None:
+    if resultado is None:
         response = jsonify({"mensaje":None})
         return response
     else:
         usuarios = []
 
         for i in resultado:
-
             p = {"id":i[0], "nombre":i[1], "apellido":i[2], "provincia":i[3]}
             usuarios.append(p)
 
@@ -258,16 +269,13 @@ def eliminar_usuario(id):
 
     sql = "DELETE FROM Usuarios WHERE idUsuarios=%s"
 
-    #crear el cursor
     cursor = mysql.connection.cursor()
     cursor.execute(sql, (id,))
 
     mysql.connection.commit()
 
-    #cerrar la conexión
     cursor.close()
     response = make_response()
-
 
     response = jsonify({"resultado":"Usuario eliminado"})
     return response
@@ -280,19 +288,15 @@ def actualizar_usuario(id):
 
     sql = "UPDATE Usuarios SET nombre=%s WHERE idUsuarios=%s"
 
-    #crear el cursor
     cursor = mysql.connection.cursor()
     cursor.execute(sql, (nombre, id))
     mysql.connection.commit()
 
-
-    #cerrar la conexión
     cursor.close()
     response = make_response()
 
     response = jsonify({"resultado":"Usuario no activo"})
     return response
-
 
 
 #########################################################################
@@ -302,18 +306,15 @@ def actualizar_usuario(id):
 # ================================
 # SECCIÓN: REGISTRO DE ASISTENCIA
 
-# ----------------------------------------------------------------
-# ENDPOINTS
-# ----------------------------------------------------------------
 @app.route("/modalidad", methods=["POST"])
 @cross_origin()
 def insertar_modalidad():
     try:
         datos = request.get_json(force=True)
-        nombre_modalidad = datos["nombre_modalidad"] # Ejemplo: "Técnica", "Bachiller"
+        nombre_modalidad = datos["nombre_modalidad"]
 
         cursor = mysql.connection.cursor()
-        sql = "INSERT INTO Modalidad(nombre_modalidad) VALUES (%s);" # Ajusta 'nombre_modalidad' al nombre real de tu columna
+        sql = "INSERT INTO Modalidad(nombre_modalidad) VALUES (%s);"
         cursor.execute(sql, (nombre_modalidad,))
         mysql.connection.commit()
         cursor.close()
@@ -321,7 +322,8 @@ def insertar_modalidad():
         return jsonify({"resultado": "Modalidad agregada correctamente"}), 201
     except Exception as e:
         return jsonify({"error": f"Error al guardar modalidad: {str(e)}"}), 500
-    
+
+
 @app.route("/nueva_asistencia", methods=["POST"])
 @cross_origin()
 def insertar_asistencia():
@@ -329,8 +331,6 @@ def insertar_asistencia():
     try:
         datos = request.get_json(force=True)
         fecha = datos.get("fecha")
-        #hora = datos["hora"]
-        #id_preceptor = datos["id_preceptor"]
         legajo_alumno = datos.get("id_alumno")
         tipo_asistencia = datos.get("opcionSeleccionada")
 
@@ -345,7 +345,6 @@ def insertar_asistencia():
         print("tipo: ", tipo_asistencia, flush=True)
         print("idalumno: ", id_alumno, flush=True)
 
-
         RUTA_VOLUME = "/data"
         NOMBRE_ARCHIVO = "debug_asistencia.txt"
         ruta_completa = os.path.join(RUTA_VOLUME, NOMBRE_ARCHIVO)
@@ -353,16 +352,15 @@ def insertar_asistencia():
         os.makedirs(RUTA_VOLUME, exist_ok=True)
 
         texto = (
-        f"Fecha: {fecha}, "
-        f"Datos recibidos: {datos}, "
-        f"Legajo: {legajo_alumno}, "
-        f"Legajo limpio: {id_alumno}, "
-        f"tipo asistencia: {tipo_asistencia}\n"   # ← \n importante
-    )
-        
+            f"Fecha: {fecha}, "
+            f"Datos recibidos: {datos}, "
+            f"Legajo: {legajo_alumno}, "
+            f"Legajo limpio: {id_alumno}, "
+            f"tipo asistencia: {tipo_asistencia}\n"
+        )
+
         with open(ruta_completa, "a", encoding="utf-8") as f:
             f.write(texto)
-
 
         sql = "INSERT INTO asistencia(fecha, Alumno_idAlumno, tipo_asistencia_idtipo_asistencia) VALUES (%s, %s, %s)"
         cursor.execute(sql, (fecha, id_alumno, tipo_asistencia))
@@ -386,7 +384,7 @@ def listar_asistencias():
 
         if not resultado:
             return jsonify([])
-        
+
         asistencias = []
         for i in resultado:
             fecha_str = i[1].strftime('%Y-%m-%d %H:%M:%S') if hasattr(i[1], 'strftime') else str(i[1])
@@ -397,7 +395,7 @@ def listar_asistencias():
                 "id_preceptor": i[3],
                 "id_alumno": i[4]
             })
-            
+
         return jsonify(asistencias), 200
     except Exception as e:
         return jsonify({"error": f"Error al listar: {str(e)}"}), 500
@@ -411,7 +409,6 @@ def listar_asistencias():
 def traer_alumnos():
     try:
         cursor = mysql.connection.cursor()
-        # Traemos todas las columnas de alumno para adaptarnos a cómo se llamen nombre/apellido
         cursor.execute("SELECT * FROM alumno")
         columnas = [desc[0] for desc in cursor.description]
         filas = cursor.fetchall()
@@ -428,7 +425,6 @@ def traer_alumnos():
 def estadisticas_alumno(id_alumno):
     try:
         cursor = mysql.connection.cursor()
-        # Consultamos los tipos de asistencia registrados para ese Alumno_idAlumno
         sql = """
             SELECT a.tipo_asistencia_idtipo_asistencia, t.*
             FROM asistencia a
@@ -455,8 +451,6 @@ def estadisticas_alumno(id_alumno):
 
         for fila in filas:
             registro = dict(zip(columnas, fila))
-            # Convertimos toda la fila a texto en minúsculas para detectar 'presente' o 'tarde'
-            # sin importar si la columna en tipo_asistencia se llama 'nombre', 'tipo' o 'descripcion'
             texto_fila = " ".join(str(v).lower() for v in registro.values() if v is not None)
             id_tipo = registro.get("tipo_asistencia_idtipo_asistencia")
 
@@ -479,6 +473,7 @@ def estadisticas_alumno(id_alumno):
     except Exception as e:
         return jsonify({"error": f"Error al calcular estadísticas: {str(e)}"}), 500
 
+
 @app.route("/traer_cursos", methods=["GET"])
 @cross_origin()
 def traer_cursos():
@@ -500,8 +495,6 @@ def traer_cursos():
 def estadisticas_curso(id_curso):
     try:
         cursor = mysql.connection.cursor()
-        # Une asistencia con alumno filtrando por el curso del alumno
-        # Nota: Si en tu tabla alumno la FK del curso se llama distinto a Cursos_idCursos (ej. id_curso), ajústalo aquí
         sql = """
             SELECT a.tipo_asistencia_idtipo_asistencia, t.*
             FROM asistencia a
@@ -551,9 +544,6 @@ def estadisticas_curso(id_curso):
         return jsonify({"error": f"Error al calcular estadísticas del curso: {str(e)}"}), 500
 
 
-
-
-
 @app.route("/preceptor", methods=["POST"])
 @cross_origin()
 def insertar_preceptor():
@@ -561,8 +551,7 @@ def insertar_preceptor():
         datos = request.get_json(force=True)
         nombre_usuario = datos["nombre_usuario"]
         email = datos["email"]
-        # Cambiado a 'contrasena' para evitar conflictos con la 'ñ' en variables de Python
-        contrasena = datos["contraseña"] 
+        contrasena = datos["contraseña"]
 
         cursor = mysql.connection.cursor()
         sql = "INSERT INTO Preceptor(nombre_usuario, email, contraseña) VALUES (%s, %s, %s);"
@@ -595,12 +584,10 @@ def insertar_alumno():
         return jsonify({"error": f"Error al guardar alumno: {str(e)}"}), 500
 
 
-
 @app.route("/api/alumnos", methods=["GET"])
 @cross_origin()
 def listar_alumnos():
     try:
-        # Cambiamos 'Alumno' por 'alumno' (en minúscula)
         sql = "SELECT idAlumno, nombre, apellido FROM alumno"
         cursor = mysql.connection.cursor()
         cursor.execute(sql)
@@ -622,24 +609,21 @@ def listar_alumnos():
 
     except Exception as e:
         return jsonify({"error": f"Error al obtener alumnos: {str(e)}"}), 500
-    
+
 
 @app.route('/nueva_notificacion', methods=['POST'])
 def nueva_notificacion():
     data = request.get_json()
-    
-    # Extraemos los datos del JSON
+
     titulo = data.get('titulo')
     mensaje = data.get('mensaje')
     fecha = data.get('fecha')
     Alumno_idAlumno = data.get('Alumno_idAlumno')
-    
-    # Validamos que el ID del alumno esté presente (ya que es NOT NULL)
+
     if not Alumno_idAlumno:
         return jsonify({"error": "El campo 'Alumno_idAlumno' es obligatorio."}), 400
 
     try:
-        # Creamos el cursor y ejecutamos la consulta igual que con tus Cursos
         cursor = mysql.connection.cursor()
         sql = "INSERT INTO Notificacion(titulo, mensaje, fecha, Alumno_idAlumno) VALUES (%s, %s, %s, %s);"
         cursor.execute(sql, (titulo, mensaje, fecha, Alumno_idAlumno))
@@ -662,7 +646,7 @@ def probar_conexion_db():
     try:
         cursor = mysql.connection.cursor()
         cursor.execute("SELECT 1")
-        resultado = cursor.fetchone()
+        cursor.fetchone()
         cursor.close()
 
         return jsonify({
@@ -680,7 +664,7 @@ def probar_conexion_db():
 
 
 # ============================================================
-# NOVEDADES - SECRETARIAAAAAA
+# NOVEDADES - SECRETARIA (SUBIDA A UPLOADS + URL EN MYSQL)
 # ============================================================
 @app.route("/api/novedades", methods=["GET", "POST", "OPTIONS"])
 def gestionar_novedades():
@@ -710,21 +694,48 @@ def gestionar_novedades():
             ]
             return jsonify({"novedades": novedades}), 200
 
-        datos = request.get_json(silent=True) or {}
-        titulo = str(datos.get("titulo") or "").strip()
-        descripcion = str(datos.get("descripcion") or "").strip()
-        imagen = datos.get("imagen")
-        imagen_str = str(imagen).strip() if imagen else None
+        if request.content_type and "multipart/form-data" in request.content_type:
+            titulo = str(request.form.get("titulo") or "").strip()
+            descripcion = str(request.form.get("descripcion") or "").strip()
+            imagen_texto = str(request.form.get("imagen") or "").strip()
+            archivo = request.files.get("imagen")
+        else:
+            datos = request.get_json(silent=True) or {}
+            titulo = str(datos.get("titulo") or "").strip()
+            descripcion = str(datos.get("descripcion") or "").strip()
+            imagen_texto = str(datos.get("imagen") or "").strip()
+            archivo = None
 
         if not titulo or not descripcion:
             return jsonify({"error": "El título y la descripción son obligatorios."}), 400
+
+        url_imagen = None
+
+        if archivo and archivo.filename:
+            if not extension_permitida(archivo.filename):
+                return jsonify({
+                    "error": "Formato no permitido. Usá png, jpg, jpeg, gif o webp."
+                }), 400
+
+            ext = archivo.filename.rsplit(".", 1)[1].lower()
+            nombre_archivo = f"{uuid.uuid4().hex}.{ext}"
+            os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+            ruta_completa = os.path.join(UPLOAD_FOLDER, nombre_archivo)
+            archivo.save(ruta_completa)
+
+            base_url = request.host_url.rstrip("/")
+            if base_url.startswith("http://") and "railway.app" in base_url:
+                base_url = "https://" + base_url[len("http://"):]
+            url_imagen = f"{base_url}/uploads/{nombre_archivo}"
+        elif imagen_texto.startswith(("https://", "http://")):
+            url_imagen = imagen_texto
 
         fecha_str = date.today().isoformat()
 
         cursor.execute("""
             INSERT INTO novedades (titulo, descripcion, fecha_creada, imagen)
             VALUES (%s, %s, %s, %s)
-        """, (titulo, descripcion, fecha_str, imagen_str))
+        """, (titulo, descripcion, fecha_str, url_imagen))
         mysql.connection.commit()
         nuevo_id = cursor.lastrowid
 
@@ -735,7 +746,7 @@ def gestionar_novedades():
                 "titulo": titulo,
                 "descripcion": descripcion,
                 "fecha_creada": fecha_str,
-                "imagen": imagen_str or ""
+                "imagen": url_imagen or ""
             }
         }), 201
 
@@ -777,29 +788,6 @@ def eliminar_novedad(novedad_id):
             cursor.close()
 
 
-@app.route("/api/novedades/<int:novedad_id>", methods=["DELETE", "OPTIONS"])
-def eliminar_novedad_bd(novedad_id):
-    if request.method == "OPTIONS":
-        return "", 200
-
-    cursor = None
-    try:
-        cursor = mysql.connection.cursor()
-        cursor.execute("DELETE FROM novedades WHERE id = %s", (novedad_id,))
-        mysql.connection.commit()
-
-        return jsonify({"mensaje": "Novedad eliminada."}), 200
-
-    except Exception as e:
-        mysql.connection.rollback()
-        print("ERROR ELIMINANDO NOVEDAD:", str(e), flush=True)
-        return jsonify({"error": "No se pudo eliminar la novedad."}), 500
-
-    finally:
-        if cursor:
-            cursor.close()
-
-
 @app.route("/login", methods=["POST", "OPTIONS"])
 def iniciar_sesion():
 
@@ -832,7 +820,6 @@ def iniciar_sesion():
 
         contrasena_guardada = usuario[4]
 
-        # Contraseñas cifradas con Werkzeug
         try:
             contrasena_valida = check_password_hash(
                 contrasena_guardada,
@@ -841,7 +828,6 @@ def iniciar_sesion():
         except (ValueError, TypeError):
             contrasena_valida = False
 
-        # Compatibilidad temporal con contraseñas antiguas sin cifrar.
         if not contrasena_valida:
             contrasena_valida = (
                 contrasena_guardada == password
@@ -862,9 +848,9 @@ def iniciar_sesion():
         token_sesion = crear_token_sesion(datos_usuario["id"])
 
         return jsonify({
-        "mensaje": "Inicio de sesión exitoso.",
-        "usuario": datos_usuario,
-        "token": token_sesion
+            "mensaje": "Inicio de sesión exitoso.",
+            "usuario": datos_usuario,
+            "token": token_sesion
         }), 200
 
     except Exception as e:
@@ -898,7 +884,6 @@ def login_google():
                 "error": "Falta configurar GOOGLE_CLIENT_ID en Railway."
             }), 500
 
-        # Verificar la identidad directamente con Google
         informacion_google = id_token.verify_oauth2_token(
             credential,
             google_requests.Request(),
@@ -918,7 +903,6 @@ def login_google():
                 "error": "Debes utilizar un correo institucional (@sagradoalcal.edu.ar)."
             }), 403
 
-        # Buscar la cuenta institucional en nuestra base de datos.
         cursor = mysql.connection.cursor()
 
         sql = """
@@ -977,7 +961,6 @@ def login_google_movil():
                 "error": "Falta configurar GOOGLE_CLIENT_ID en Railway."
             }), 500
 
-        # Verificar la identidad con Google
         informacion_google = id_token.verify_oauth2_token(
             credential,
             google_requests.Request(),
@@ -1002,7 +985,6 @@ def login_google_movil():
                 "error": "Debes utilizar un correo institucional (@sagradoalcal.edu.ar)."
             }), 403
 
-        # Buscar exclusivamente usuarios existentes
         cursor = mysql.connection.cursor()
 
         sql = """
@@ -1030,7 +1012,6 @@ def login_google_movil():
                 "error": "No tenés una cuenta registrada en el sistema. Comunicate con Secretaría."
             }), 403
 
-        # Devolver los datos y el rol registrados en Railway
         return preparar_respuesta_usuario(usuario)
 
     except Exception as e:
@@ -1039,7 +1020,6 @@ def login_google_movil():
         return jsonify({
             "error": "Ocurrió un error al iniciar sesión en la aplicación móvil."
         }), 500
-
 
 
 # ==========================================
@@ -1155,8 +1135,6 @@ def actualizar_perfil():
     try:
         cursor = mysql.connection.cursor()
 
-        # Comprobar que el usuario exista, sea exalumno
-        # y tenga un perfil asociado.
         sql_usuario = """
             SELECT
                 u.perfil_idperfil,
@@ -1186,8 +1164,6 @@ def actualizar_perfil():
                 "error": "El usuario no tiene un perfil asociado."
             }), 409
 
-        # Actualizar el teléfono en usuario y los datos
-        # propios del exalumno en perfil.
         cursor.execute(
             """
             UPDATE usuario
@@ -1234,10 +1210,6 @@ def actualizar_perfil():
 # ============================================================
 
 def autorizar_personal_administrativo():
-    """
-    Comprueba el token de sesión y verifica que el usuario
-    tenga rol Secretaría o Conducción.
-    """
     user_id = obtener_usuario_del_token()
 
     if not user_id:
@@ -1291,13 +1263,6 @@ def autorizar_personal_administrativo():
 
 
 def obtener_datos_exalumno(cursor, usuario_id):
-    """
-    Relaciona:
-    usuario.id
-       -> usuario.perfil_idperfil
-       -> perfil.idperfil
-       -> ex_alumno.perfil_idperfil
-    """
     cursor.execute("""
         SELECT
             u.id,
@@ -1324,10 +1289,6 @@ def obtener_datos_exalumno(cursor, usuario_id):
 
     return cursor.fetchone()
 
-
-# ------------------------------------------------------------
-# LISTAR EXALUMNOS PARA SECRETARIA
-# ------------------------------------------------------------
 
 @app.route(
     "/api/secretaria/exalumnos",
@@ -1412,10 +1373,6 @@ def listar_exalumnos_secretaria():
             cursor.close()
 
 
-# ------------------------------------------------------------
-# OBTENER MATERIAS Y MATERIAS YA ASIGNADAS A UN EXALUMNO
-# ------------------------------------------------------------
-
 @app.route(
     "/api/secretaria/exalumnos/<int:usuario_id>/materias",
     methods=["GET", "OPTIONS"]
@@ -1445,8 +1402,6 @@ def obtener_materias_exalumno(usuario_id):
         id_exalumno = exalumno[4]
         orientacion = exalumno[6]
 
-        # Las materias se filtran por la orientación del PERFIL.
-        # No se utiliza la tabla cursos ni la tabla modalidad.
         cursor.execute("""
             SELECT
                 m.idMaterias,
@@ -1514,10 +1469,6 @@ def obtener_materias_exalumno(usuario_id):
         if cursor:
             cursor.close()
 
-
-# ------------------------------------------------------------
-# GUARDAR MATERIAS PENDIENTES
-# ------------------------------------------------------------
 
 @app.route(
     "/api/secretaria/materias-pendientes",
@@ -1640,11 +1591,9 @@ def obtener_mesas_exalumno():
                 "error": "No se encontró un perfil de exalumno confirmado con orientación."
             }), 404
 
-        # exalumno: (u.id, u.nombre, u.apellido, u.email, e.idex_alumno, e.alumno_idAlumno, p.orientacion)
         id_exalumno = exalumno[4]
         orientacion = exalumno[6]
 
-        # Traer las materias pendientes cargadas por secretaría para este exalumno
         cursor.execute("""
             SELECT
                 m.idMaterias,
@@ -1741,7 +1690,6 @@ def inscribir_mesa_exalumno():
         id_exalumno = exalumno[4]
         orientacion = exalumno[6]
 
-        # Verificar que las materias elegidas estén en sus materias_pendientes y en su orientación
         cursor.execute("""
             SELECT mp.materias_idmaterias
             FROM materias_pendientes mp
@@ -1757,7 +1705,6 @@ def inscribir_mesa_exalumno():
                 "error": "Alguna de las materias seleccionadas no figura como pendiente en tu orientación."
             }), 400
 
-        # Verificar cuáles ya están inscriptas en inscripcion_mesa
         cursor.execute("""
             SELECT materias_idMaterias
             FROM inscripcion_mesa
@@ -1925,11 +1872,6 @@ def listar_inscriptos_mesa_secretaria():
 
 @app.route("/api/secretaria/armar-mesa", methods=["POST", "OPTIONS"])
 def armar_mesa_secretaria():
-    """
-    1. Busca la materia y el curso en MySQL.
-    2. Registra la relación en la tabla materias_cursos (cursos_idCursos, materias_idMaterias).
-    3. Confirma en inscripcion_mesa a los exalumnos anotados en esa materia y devuelve el detalle.
-    """
     if request.method == "OPTIONS":
         return "", 200
 
@@ -1940,7 +1882,6 @@ def armar_mesa_secretaria():
     datos = request.get_json(silent=True) or {}
     curso_codigo = str(datos.get("curso") or "").strip()
     materia_nombre = str(datos.get("materia") or "").strip()
-    orientacion = str(datos.get("modalidad") or "").strip()
 
     if not curso_codigo or not materia_nombre:
         return jsonify({"error": "Faltan datos de curso o materia."}), 400
@@ -1949,7 +1890,6 @@ def armar_mesa_secretaria():
     try:
         cursor = mysql.connection.cursor()
 
-        # 1. Buscar idMaterias en la tabla materias
         cursor.execute("""
             SELECT idMaterias, Materiascol, curso
             FROM materias
@@ -1967,12 +1907,11 @@ def armar_mesa_secretaria():
         id_materia = int(fila_materia[0])
         nombre_materia_db = fila_materia[1]
 
-        # 2. Buscar idCursos en la tabla cursos usando la columna nombre_curso
         cursor.execute("""
-        SELECT idCursos
-        FROM cursos
-        WHERE LOWER(TRIM(nombre_curso)) = LOWER(TRIM(%s))
-        LIMIT 1
+            SELECT idCursos
+            FROM cursos
+            WHERE LOWER(TRIM(nombre_curso)) = LOWER(TRIM(%s))
+            LIMIT 1
         """, (curso_codigo,))
         fila_curso = cursor.fetchone()
         if not fila_curso:
@@ -1982,7 +1921,6 @@ def armar_mesa_secretaria():
 
         id_curso = int(fila_curso[0])
 
-        # 3. Insertar en materias_cursos si aún no existe esa combinación
         cursor.execute("""
             SELECT idmaterias_cursos
             FROM materias_cursos
@@ -2001,7 +1939,6 @@ def armar_mesa_secretaria():
             """, (id_curso, id_materia))
             id_materias_cursos = cursor.lastrowid
 
-        # 4. Obtener los exalumnos inscriptos en esa materia y pasarlos a 'Confirmado'
         cursor.execute("""
             SELECT
                 im.idinscripcion_mesa,
