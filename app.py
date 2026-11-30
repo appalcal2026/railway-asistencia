@@ -2057,6 +2057,175 @@ def confirmar_asistencia_mesa_exalumno():
             cursor.close()
 
 
+# ============================================================
+# CALENDARIO - EVENTOS (ADMIN / USUARIO)
+# ============================================================
+@app.route("/api/calendario", methods=["GET", "POST", "OPTIONS"])
+def gestionar_calendario():
+    if request.method == "OPTIONS":
+        return "", 200
+
+    cursor = None
+    try:
+        cursor = mysql.connection.cursor()
+
+        if request.method == "GET":
+            cursor.execute("""
+                SELECT id, titulo, fecha, hora_inicio, hora_fin, tipo, descripcion, fecha_creada
+                FROM calendario
+                ORDER BY fecha ASC, hora_inicio ASC, id ASC
+            """)
+            filas = cursor.fetchall()
+            eventos = [
+                {
+                    "id": fila[0],
+                    "titulo": fila[1],
+                    "fecha": str(fila[2] or ""),
+                    "hora_inicio": str(fila[3] or ""),
+                    "hora_fin": str(fila[4] or ""),
+                    "tipo": str(fila[5] or "verde"),
+                    "descripcion": str(fila[6] or ""),
+                    "fecha_creada": str(fila[7] or "")
+                }
+                for fila in filas
+            ]
+            return jsonify({"eventos": eventos}), 200
+
+        datos = request.get_json(silent=True) or {}
+        titulo = str(datos.get("titulo") or "").strip()
+        fecha = str(datos.get("fecha") or "").strip()
+        tipo = str(datos.get("tipo") or "verde").strip().lower()
+        hora_inicio = "" if tipo == "verde" else str(datos.get("hora_inicio") or "").strip()
+        hora_fin = "" if tipo == "verde" else str(datos.get("hora_fin") or "").strip()
+        descripcion = str(datos.get("descripcion") or "").strip()
+
+        if tipo not in ("verde", "rosa", "azul"):
+            tipo = "verde"
+
+        if not titulo or not fecha:
+            return jsonify({"error": "El título y la fecha son obligatorios."}), 400
+
+        fecha_creada = date.today().isoformat()
+
+        cursor.execute("""
+            INSERT INTO calendario (titulo, fecha, hora_inicio, hora_fin, tipo, descripcion, fecha_creada)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+        """, (
+            titulo,
+            fecha,
+            hora_inicio or None,
+            hora_fin or None,
+            tipo,
+            descripcion or None,
+            fecha_creada
+        ))
+        mysql.connection.commit()
+        nuevo_id = cursor.lastrowid
+
+        return jsonify({
+            "mensaje": "Evento guardado en el calendario.",
+            "evento": {
+                "id": nuevo_id,
+                "titulo": titulo,
+                "fecha": fecha,
+                "hora_inicio": hora_inicio,
+                "hora_fin": hora_fin,
+                "tipo": tipo,
+                "descripcion": descripcion,
+                "fecha_creada": fecha_creada
+            }
+        }), 201
+
+    except Exception as e:
+        if mysql and getattr(mysql, "connection", None):
+            mysql.connection.rollback()
+        print("ERROR EN /api/calendario:", repr(e), flush=True)
+        return jsonify({"error": f"Error al procesar el evento: {str(e)}"}), 500
+
+    finally:
+        if cursor:
+            cursor.close()
+
+
+@app.route("/api/calendario/<int:evento_id>", methods=["PUT", "DELETE", "OPTIONS"])
+def modificar_o_eliminar_evento_calendario(evento_id):
+    if request.method == "OPTIONS":
+        return "", 200
+
+    cursor = None
+    try:
+        cursor = mysql.connection.cursor()
+
+        if request.method == "DELETE":
+            cursor.execute("DELETE FROM calendario WHERE id = %s", (evento_id,))
+            mysql.connection.commit()
+
+            if cursor.rowcount == 0:
+                return jsonify({"error": "Evento no encontrado."}), 404
+
+            return jsonify({"mensaje": "Evento eliminado correctamente."}), 200
+
+        datos = request.get_json(silent=True) or {}
+        titulo = str(datos.get("titulo") or "").strip()
+        fecha = str(datos.get("fecha") or "").strip()
+        tipo = str(datos.get("tipo") or "verde").strip().lower()
+        hora_inicio = "" if tipo == "verde" else str(datos.get("hora_inicio") or "").strip()
+        hora_fin = "" if tipo == "verde" else str(datos.get("hora_fin") or "").strip()
+        descripcion = str(datos.get("descripcion") or "").strip()
+
+        if tipo not in ("verde", "rosa", "azul"):
+            tipo = "verde"
+
+        if not titulo or not fecha:
+            return jsonify({"error": "El título y la fecha son obligatorios."}), 400
+
+        cursor.execute("""
+            UPDATE calendario
+            SET titulo = %s,
+                fecha = %s,
+                hora_inicio = %s,
+                hora_fin = %s,
+                tipo = %s,
+                descripcion = %s
+            WHERE id = %s
+        """, (
+            titulo,
+            fecha,
+            hora_inicio or None,
+            hora_fin or None,
+            tipo,
+            descripcion or None,
+            evento_id
+        ))
+        mysql.connection.commit()
+
+        if cursor.rowcount == 0:
+            return jsonify({"error": "Evento no encontrado."}), 404
+
+        return jsonify({
+            "mensaje": "Evento actualizado correctamente.",
+            "evento": {
+                "id": evento_id,
+                "titulo": titulo,
+                "fecha": fecha,
+                "hora_inicio": hora_inicio,
+                "hora_fin": hora_fin,
+                "tipo": tipo,
+                "descripcion": descripcion
+            }
+        }), 200
+
+    except Exception as e:
+        if mysql and getattr(mysql, "connection", None):
+            mysql.connection.rollback()
+        print("ERROR EN /api/calendario/<id>:", repr(e), flush=True)
+        return jsonify({"error": f"Error al actualizar/eliminar el evento: {str(e)}"}), 500
+
+    finally:
+        if cursor:
+            cursor.close()
+
+
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port)

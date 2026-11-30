@@ -173,3 +173,39 @@ Content-Type: application/json
   "descripcion": "Colegio instituto sagrado alcal ",
   "fecha_creada": "11-12-2026"
 }
+
+@baseUrl = https://railway-asistencia-production.up.railway.app
+
+### 1. Listar todos los eventos del calendario
+GET {{baseUrl}}/api/calendario
+Accept: application/json
+
+### 2. Crear un nuevo evento en el calendario
+POST {{baseUrl}}/api/calendario
+Content-Type: application/json
+
+{
+  "titulo": "Examen Parcial",
+  "fecha": "2026-12-05",
+  "hora_inicio": "09:00",
+  "hora_fin": "11:00",
+  "tipo": "azul",
+  "descripcion": "Evaluación del segundo cuatrimestre"
+}
+
+### 3. Actualizar un evento existente (reemplazá 1 por el id real)
+PUT {{baseUrl}}/api/calendario/1
+Content-Type: application/json
+
+{
+  "titulo": "Examen Parcial Reprogramado",
+  "fecha": "2026-12-06",
+  "hora_inicio": "10:00",
+  "hora_fin": "12:00",
+  "tipo": "azul",
+  "descripcion": "Nuevo horario confirmado por Secretaría"
+}
+
+### 4. Eliminar un evento (reemplazá 1 por el id real)
+DELETE {{baseUrl}}/api/calendario/1
+Accept: application/json
