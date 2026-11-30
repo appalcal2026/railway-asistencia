@@ -7,6 +7,9 @@ from google.oauth2 import id_token
 from google.auth.transport import requests as google_requests
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 
+from datetime import date
+
+
 # para subir archivos
 import os
 #from werkzeug.utils import secure_filename
@@ -40,7 +43,7 @@ CORS(
     app,
     resources={r"/*": {"origins": "*"}},
     allow_headers=["Content-Type", "Authorization"],
-    methods=["GET", "POST", "PUT", "OPTIONS"]
+    methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"]
 )
 
 
@@ -522,6 +525,75 @@ def probar_conexion_db():
             "conexion": "fallida",
             "mensaje": "No se pudo conectar con la base de datos"
         }), 500
+
+
+# ============================================================
+# NOVEDADES - SECRETARIA
+# ============================================================
+
+@app.route("/api/novedades", methods=["POST"])
+def gestionar_novedades():
+
+    try:
+        cursor = mysql.connection.cursor()
+
+        datos = request.get_json(silent=True) or {}
+        titulo = str(datos.get("titulo") or "").strip()
+        descripcion = str(datos.get("descripcion") or "").strip()
+
+        if not titulo or not descripcion:
+            return jsonify({
+                "error": "El título y la descripción son obligatorios."
+            }), 400
+
+        cursor.execute("""
+            INSERT INTO novedades (titulo, descripcion, fecha_creada)
+            VALUES (%s, %s, CURDATE())
+        """, (titulo, descripcion))
+        mysql.connection.commit()
+        nuevo_id = cursor.lastrowid
+
+        return jsonify({
+            "mensaje": "Novedad guardada en la base de datos.",
+            "novedad": {
+                "id": nuevo_id,
+                "titulo": titulo,
+                "descripcion": descripcion,
+                "fecha_creada": date.today()
+            }
+        }), 201
+
+    except Exception as e:
+        mysql.connection.rollback()
+        print("ERROR EN /api/novedades:", str(e), flush=True)
+        return jsonify({"error": "Error al procesar la novedad en la base de datos."}), 500
+
+    finally:
+        if cursor:
+            cursor.close()
+
+
+@app.route("/api/novedades/<int:novedad_id>", methods=["DELETE", "OPTIONS"])
+def eliminar_novedad_bd(novedad_id):
+    if request.method == "OPTIONS":
+        return "", 200
+
+    cursor = None
+    try:
+        cursor = mysql.connection.cursor()
+        cursor.execute("DELETE FROM novedades WHERE id = %s", (novedad_id,))
+        mysql.connection.commit()
+
+        return jsonify({"mensaje": "Novedad eliminada."}), 200
+
+    except Exception as e:
+        mysql.connection.rollback()
+        print("ERROR ELIMINANDO NOVEDAD:", str(e), flush=True)
+        return jsonify({"error": "No se pudo eliminar la novedad."}), 500
+
+    finally:
+        if cursor:
+            cursor.close()
 
 
 @app.route("/login", methods=["POST", "OPTIONS"])
@@ -1842,6 +1914,7 @@ def confirmar_asistencia_mesa_exalumno():
     finally:
         if cursor:
             cursor.close()
+
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
