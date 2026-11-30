@@ -171,4 +171,5 @@ Content-Type: application/json
 {
   "titulo": "Prueba desde HTTP",
   "descripcion": "Descripción de prueba"
+  "fecha_creada": 11-12-2026
 }
