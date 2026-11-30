@@ -160,3 +160,16 @@ Content-Type: application/json
   "es_exalumno": true,
   "orientacion": "Técnica"
 }
+
+### Listar novedades
+GET {{URL}}/api/novedades
+
+### Crear novedad de prueba
+POST {{URL}}/api/novedades
+Content-Type: application/json
+
+{
+  "titulo": "Prueba desde HTTP",
+  "descripcion": "Descripción de prueba"
+  "fecha_creada": 11-12-2026
+}
