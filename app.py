@@ -693,7 +693,7 @@ def gestionar_novedades():
 
         if request.method == "GET":
             cursor.execute("""
-                SELECT id, titulo, descripcion, fecha_creada
+                SELECT id, titulo, descripcion, fecha_creada, imagen
                 FROM novedades
                 ORDER BY id DESC
             """)
@@ -703,7 +703,8 @@ def gestionar_novedades():
                     "id": fila[0],
                     "titulo": fila[1],
                     "descripcion": fila[2],
-                    "fecha_creada": str(fila[3] or "")
+                    "fecha_creada": str(fila[3] or ""),
+                    "imagen": str(fila[4] or "")
                 }
                 for fila in filas
             ]
@@ -712,6 +713,8 @@ def gestionar_novedades():
         datos = request.get_json(silent=True) or {}
         titulo = str(datos.get("titulo") or "").strip()
         descripcion = str(datos.get("descripcion") or "").strip()
+        imagen = datos.get("imagen")
+        imagen_str = str(imagen).strip() if imagen else None
 
         if not titulo or not descripcion:
             return jsonify({"error": "El título y la descripción son obligatorios."}), 400
@@ -719,9 +722,9 @@ def gestionar_novedades():
         fecha_str = date.today().isoformat()
 
         cursor.execute("""
-            INSERT INTO novedades (titulo, descripcion, fecha_creada)
-            VALUES (%s, %s, %s)
-        """, (titulo, descripcion, fecha_str))
+            INSERT INTO novedades (titulo, descripcion, fecha_creada, imagen)
+            VALUES (%s, %s, %s, %s)
+        """, (titulo, descripcion, fecha_str, imagen_str))
         mysql.connection.commit()
         nuevo_id = cursor.lastrowid
 
@@ -731,7 +734,8 @@ def gestionar_novedades():
                 "id": nuevo_id,
                 "titulo": titulo,
                 "descripcion": descripcion,
-                "fecha_creada": fecha_str
+                "fecha_creada": fecha_str,
+                "imagen": imagen_str or ""
             }
         }), 201
 
@@ -740,6 +744,33 @@ def gestionar_novedades():
             mysql.connection.rollback()
         print("ERROR EN /api/novedades:", repr(e), flush=True)
         return jsonify({"error": f"Error al procesar la novedad: {str(e)}"}), 500
+
+    finally:
+        if cursor:
+            cursor.close()
+
+
+@app.route("/api/novedades/<int:novedad_id>", methods=["DELETE", "OPTIONS"])
+def eliminar_novedad(novedad_id):
+    if request.method == "OPTIONS":
+        return "", 200
+
+    cursor = None
+    try:
+        cursor = mysql.connection.cursor()
+        cursor.execute("DELETE FROM novedades WHERE id = %s", (novedad_id,))
+        mysql.connection.commit()
+
+        if cursor.rowcount == 0:
+            return jsonify({"error": "Novedad no encontrada."}), 404
+
+        return jsonify({"mensaje": "Novedad eliminada correctamente."}), 200
+
+    except Exception as e:
+        if mysql and getattr(mysql, "connection", None):
+            mysql.connection.rollback()
+        print("ERROR EN DELETE /api/novedades:", repr(e), flush=True)
+        return jsonify({"error": f"Error al eliminar la novedad: {str(e)}"}), 500
 
     finally:
         if cursor:
