@@ -32,10 +32,10 @@ app.config['JSON_AS_ASCII'] = False
 
 import os
 
-app.config["MYSQL_HOST"] = os.environ.get("DB_HOST")
-app.config["MYSQL_USER"] = os.environ.get("DB_USER")
-app.config["MYSQL_PASSWORD"] = os.environ.get("DB_PASSWORD")
-app.config["MYSQL_DB"] = os.environ.get("DB_NAME")
+app.config["MYSQL_HOST"] = os.environ.get("shortline.proxy.rlwy.net")
+app.config["MYSQL_USER"] = os.environ.get("root")
+app.config["MYSQL_PASSWORD"] = os.environ.get("ySUtslmPJMzGYIkpsYoEpcqaXoNsfoZe")
+app.config["MYSQL_DB"] = os.environ.get("railway")
 
 mysql = MySQL(app)
 
@@ -400,6 +400,157 @@ def listar_asistencias():
         return jsonify(asistencias), 200
     except Exception as e:
         return jsonify({"error": f"Error al listar: {str(e)}"}), 500
+
+# ==============================================================================
+# SECCIÓN: ESTADÍSTICAS Y GRÁFICOS POR ALUMNO
+# ==============================================================================
+
+@app.route("/traer_alumnos", methods=["GET"])
+@cross_origin()
+def traer_alumnos():
+    try:
+        cursor = mysql.connection.cursor()
+        # Traemos todas las columnas de alumno para adaptarnos a cómo se llamen nombre/apellido
+        cursor.execute("SELECT * FROM alumno")
+        columnas = [desc[0] for desc in cursor.description]
+        filas = cursor.fetchall()
+        cursor.close()
+
+        alumnos = [dict(zip(columnas, fila)) for fila in filas]
+        return jsonify(alumnos), 200
+    except Exception as e:
+        return jsonify({"error": f"Error al traer alumnos: {str(e)}"}), 500
+
+
+@app.route("/estadisticas_alumno/<int:id_alumno>", methods=["GET"])
+@cross_origin()
+def estadisticas_alumno(id_alumno):
+    try:
+        cursor = mysql.connection.cursor()
+        # Consultamos los tipos de asistencia registrados para ese Alumno_idAlumno
+        sql = """
+            SELECT a.tipo_asistencia_idtipo_asistencia, t.*
+            FROM asistencia a
+            LEFT JOIN tipo_asistencia t 
+                ON a.tipo_asistencia_idtipo_asistencia = t.idtipo_asistencia
+            WHERE a.Alumno_idAlumno = %s
+        """
+        cursor.execute(sql, (id_alumno,))
+        columnas = [desc[0] for desc in cursor.description]
+        filas = cursor.fetchall()
+        cursor.close()
+
+        total_registros = len(filas)
+        if total_registros == 0:
+            return jsonify({
+                "entradas_registradas": 0,
+                "llegadas_tarde": 0,
+                "porcentaje_asistencia": 0,
+                "porcentaje_inasistencia": 0
+            }), 200
+
+        presentes = 0
+        tardes = 0
+
+        for fila in filas:
+            registro = dict(zip(columnas, fila))
+            # Convertimos toda la fila a texto en minúsculas para detectar 'presente' o 'tarde'
+            # sin importar si la columna en tipo_asistencia se llama 'nombre', 'tipo' o 'descripcion'
+            texto_fila = " ".join(str(v).lower() for v in registro.values() if v is not None)
+            id_tipo = registro.get("tipo_asistencia_idtipo_asistencia")
+
+            if "tarde" in texto_fila or id_tipo == 2:
+                tardes += 1
+            elif "presente" in texto_fila or id_tipo == 1:
+                presentes += 1
+
+        entradas_registradas = presentes + tardes
+        porcentaje_asistencia = round((entradas_registradas / total_registros) * 100)
+        porcentaje_inasistencia = 100 - porcentaje_asistencia
+
+        return jsonify({
+            "entradas_registradas": entradas_registradas,
+            "llegadas_tarde": tardes,
+            "porcentaje_asistencia": porcentaje_asistencia,
+            "porcentaje_inasistencia": porcentaje_inasistencia
+        }), 200
+
+    except Exception as e:
+        return jsonify({"error": f"Error al calcular estadísticas: {str(e)}"}), 500
+
+@app.route("/traer_cursos", methods=["GET"])
+@cross_origin()
+def traer_cursos():
+    try:
+        cursor = mysql.connection.cursor()
+        cursor.execute("SELECT * FROM cursos")
+        columnas = [desc[0] for desc in cursor.description]
+        filas = cursor.fetchall()
+        cursor.close()
+
+        cursos = [dict(zip(columnas, fila)) for fila in filas]
+        return jsonify(cursos), 200
+    except Exception as e:
+        return jsonify({"error": f"Error al traer cursos: {str(e)}"}), 500
+
+
+@app.route("/estadisticas_curso/<int:id_curso>", methods=["GET"])
+@cross_origin()
+def estadisticas_curso(id_curso):
+    try:
+        cursor = mysql.connection.cursor()
+        # Une asistencia con alumno filtrando por el curso del alumno
+        # Nota: Si en tu tabla alumno la FK del curso se llama distinto a Cursos_idCursos (ej. id_curso), ajústalo aquí
+        sql = """
+            SELECT a.tipo_asistencia_idtipo_asistencia, t.*
+            FROM asistencia a
+            INNER JOIN alumno al ON a.Alumno_idAlumno = al.idAlumno
+            LEFT JOIN tipo_asistencia t ON a.tipo_asistencia_idtipo_asistencia = t.idtipo_asistencia
+            WHERE al.Cursos_idCursos = %s
+        """
+        cursor.execute(sql, (id_curso,))
+        columnas = [desc[0] for desc in cursor.description]
+        filas = cursor.fetchall()
+        cursor.close()
+
+        total_registros = len(filas)
+        if total_registros == 0:
+            return jsonify({
+                "entradas_registradas": 0,
+                "llegadas_tarde": 0,
+                "porcentaje_asistencia": 0,
+                "porcentaje_inasistencia": 0
+            }), 200
+
+        presentes = 0
+        tardes = 0
+
+        for fila in filas:
+            registro = dict(zip(columnas, fila))
+            texto_fila = " ".join(str(v).lower() for v in registro.values() if v is not None)
+            id_tipo = registro.get("tipo_asistencia_idtipo_asistencia")
+
+            if "tarde" in texto_fila or id_tipo == 2:
+                tardes += 1
+            elif "presente" in texto_fila or id_tipo == 1:
+                presentes += 1
+
+        entradas_registradas = presentes + tardes
+        porcentaje_asistencia = round((entradas_registradas / total_registros) * 100)
+        porcentaje_inasistencia = 100 - porcentaje_asistencia
+
+        return jsonify({
+            "entradas_registradas": entradas_registradas,
+            "llegadas_tarde": tardes,
+            "porcentaje_asistencia": porcentaje_asistencia,
+            "porcentaje_inasistencia": porcentaje_inasistencia
+        }), 200
+
+    except Exception as e:
+        return jsonify({"error": f"Error al calcular estadísticas del curso: {str(e)}"}), 500
+
+
+
 
 
 @app.route("/preceptor", methods=["POST"])
