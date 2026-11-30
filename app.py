@@ -716,7 +716,7 @@ def gestionar_novedades():
         if not titulo or not descripcion:
             return jsonify({"error": "El título y la descripción son obligatorios."}), 400
 
-        fecha_str = date.today().isoformat()  # Ej: "2026-11-30" (entra perfecto en varchar(20))
+        fecha_str = date.today().isoformat()
 
         cursor.execute("""
             INSERT INTO novedades (titulo, descripcion, fecha_creada)
@@ -736,15 +736,16 @@ def gestionar_novedades():
         }), 201
 
     except Exception as e:
-        mysql.connection.rollback()
-        print("ERROR EN /api/novedades:", str(e), flush=True)
+        if mysql and getattr(mysql, "connection", None):
+            mysql.connection.rollback()
+        print("ERROR EN /api/novedades:", repr(e), flush=True)
         return jsonify({"error": f"Error al procesar la novedad: {str(e)}"}), 500
 
     finally:
         if cursor:
             cursor.close()
 
-            
+
 @app.route("/api/novedades/<int:novedad_id>", methods=["DELETE", "OPTIONS"])
 def eliminar_novedad_bd(novedad_id):
     if request.method == "OPTIONS":
