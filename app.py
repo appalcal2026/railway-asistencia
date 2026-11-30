@@ -136,11 +136,14 @@ def obtener_usuario_por_email(email):
 
     return usuario
 
-
 def validar_rol(rol):
     rol = str(rol or "").strip().lower()
 
     equivalencias = {
+        "administrador": "administrador",
+        "docente": "docente",
+        "preceptor": "preceptor",
+        "alumno": "alumno",
         "exalumno": "ex_alumno",
         "ex-alumno": "ex_alumno",
         "ex_alumno": "ex_alumno",
@@ -148,7 +151,7 @@ def validar_rol(rol):
         "secretario": "secretaria",
         "director": "conduccion",
         "coordinador": "conduccion",
-        "conduccion": "conduccion"
+        "conduccion": "conduccion",
     }
 
     return equivalencias.get(rol, "")
