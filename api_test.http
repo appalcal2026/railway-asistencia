@@ -169,7 +169,7 @@ POST {{URL}}/api/novedades
 Content-Type: application/json
 
 {
-  "titulo": "Prueba desde HTTP",
-  "descripcion": "Descripción de prueba"
+  "titulo": "Hola,esto es el colegio",
+  "descripcion": "Colegio instituto sagrado alcal "
   "fecha_creada": 11-12-2026
 }
