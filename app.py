@@ -1846,3 +1846,8 @@ def confirmar_asistencia_mesa_exalumno():
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port)
+
+/traer_alumnos
+/estadisticas_alumno/<int:id_alumno>
+/traer_cursos
+/estadisticas_curso/<int:id_curso>
