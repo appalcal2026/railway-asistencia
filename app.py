@@ -680,7 +680,7 @@ def probar_conexion_db():
 
 
 # ============================================================
-# NOVEDADES - SECRETARIA
+# NOVEDADES - SECRETARIAAAAAA
 # ============================================================
 @app.route("/api/novedades", methods=["GET", "POST", "OPTIONS"])
 def gestionar_novedades():
