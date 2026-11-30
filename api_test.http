@@ -170,6 +170,6 @@ Content-Type: application/json
 
 {
   "titulo": "Hola,esto es el colegio",
-  "descripcion": "Colegio instituto sagrado alcal "
-  "fecha_creada": 11-12-2026
+  "descripcion": "Colegio instituto sagrado alcal ",
+  "fecha_creada": "11-12-2026"
 }
