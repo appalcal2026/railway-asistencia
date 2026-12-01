@@ -156,6 +156,54 @@ def validar_rol(rol):
 
     return equivalencias.get(rol, "")
 
+def autorizar_seguimiento_egresados():
+    user_id = obtener_usuario_del_token()
+
+    if not user_id:
+        return None, None, (jsonify({
+            "error": "La sesión no es válida o venció."
+        }), 401)
+
+    cursor = None
+
+    try:
+        cursor = mysql.connection.cursor()
+
+        cursor.execute("""
+            SELECT r.nombre_rol
+            FROM usuario u
+            LEFT JOIN roles r ON r.idINT = u.rol_id
+            WHERE u.id = %s
+            LIMIT 1
+        """, (user_id,))
+
+        resultado = cursor.fetchone()
+
+        if not resultado:
+            return None, None, (jsonify({
+                "error": "No se encontró el usuario."
+            }), 401)
+
+        rol = validar_rol(resultado[0])
+
+        if rol not in ("administrador", "secretaria"):
+            return None, None, (jsonify({
+                "error": "No tenés permiso para acceder al seguimiento de egresados."
+            }), 403)
+
+        return user_id, rol, None
+
+    except Exception as e:
+        print("ERROR AL AUTORIZAR SEGUIMIENTO DE EGRESADOS:", str(e), flush=True)
+
+        return None, None, (jsonify({
+            "error": "No se pudo validar el permiso de acceso."
+        }), 500)
+
+    finally:
+        if cursor:
+            cursor.close()
+
 
 def preparar_respuesta_usuario(usuario):
 
