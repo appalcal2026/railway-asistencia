@@ -209,3 +209,133 @@ Content-Type: application/json
 ### 4. Eliminar un evento (reemplazá 1 por el id real)
 DELETE {{baseUrl}}/api/calendario/1
 Accept: application/json
+
+### ==========================================
+### BOLSA DE TRABAJO - SAGRADO ALCAL
+### ==========================================
+
+### 1. Listar ofertas publicadas - Bolsa Institucional (docente / personal del colegio)
+GET {{URL}}/api/bolsa/ofertas?tipo_bolsa=institucional&solo_publicadas=true
+Accept: application/json
+
+### 2. Listar ofertas publicadas - Bolsa General (trabajo externo)
+GET {{URL}}/api/bolsa/ofertas?tipo_bolsa=general&solo_publicadas=true
+Accept: application/json
+
+### 3. Crear oferta institucional (requiere sesión de Secretaría o Conducción)
+POST {{URL}}/api/bolsa/ofertas
+Content-Type: application/json
+Authorization: Bearer TU_TOKEN_AQUI
+
+{
+  "tipo_bolsa": "institucional",
+  "categoria": "Profesorado",
+  "titulo": "Profesor/a de Matemática",
+  "empresa": "Instituto Sagrado Corazón Alcal",
+  "descripcion": "Cobertura de horas cátedra en nivel secundario.",
+  "requisitos": "Título docente habilitante.",
+  "ubicacion": "Instituto Sagrado Corazón Alcal",
+  "modalidad": "Presencial",
+  "jornada": "Turno mañana",
+  "email_contacto": "secretaria@sagradoalcal.edu.ar",
+  "estado": "publicada",
+  "fecha_cierre": "2026-12-20"
+}
+
+### 4. Crear oferta general (trabajo externo)
+POST {{URL}}/api/bolsa/ofertas
+Content-Type: application/json
+Authorization: Bearer TU_TOKEN_AQUI
+
+{
+  "tipo_bolsa": "general",
+  "categoria": "Trabajo externo",
+  "titulo": "Administrativo/a Contable",
+  "empresa": "Estudio Asociado",
+  "descripcion": "Gestión administrativa y facturación.",
+  "requisitos": "Manejo de Excel y documentación.",
+  "modalidad": "Presencial",
+  "jornada": "Jornada parcial",
+  "estado": "publicada"
+}
+
+### 5. Ver detalle de una oferta por ID
+GET {{URL}}/api/bolsa/ofertas/1
+Accept: application/json
+
+### 6. Editar oferta completa (PUT)
+PUT {{URL}}/api/bolsa/ofertas/1
+Content-Type: application/json
+Authorization: Bearer TU_TOKEN_AQUI
+
+{
+  "titulo": "Profesor/a de Matemática - Titularidad / Suplencia",
+  "jornada": "Turno tarde",
+  "estado": "publicada"
+}
+
+### 7. Cambiar estado de oferta (PATCH: borrador | publicada | pausada | cerrada)
+PATCH {{URL}}/api/bolsa/ofertas/1/estado
+Content-Type: application/json
+Authorization: Bearer TU_TOKEN_AQUI
+
+{
+  "estado": "pausada"
+}
+
+### 8. Enviar postulación a oferta (JSON con cv_url)
+POST {{URL}}/api/bolsa/postulaciones
+Content-Type: application/json
+
+{
+  "oferta_id": 1,
+  "tipo_bolsa": "institucional",
+  "tipo_postulacion": "oferta",
+  "nombre": "Lucía",
+  "apellido": "Gómez",
+  "dni": "35123456",
+  "email": "lucia.gomez@ejemplo.com",
+  "telefono": "1155667788",
+  "formacion": "Profesorado en Matemática",
+  "experiencia": "3 años en nivel secundario",
+  "cv_url": "https://ejemplo.com/cvs/lucia-gomez.pdf"
+}
+
+### 9. Enviar postulación espontánea (sin oferta_id)
+POST {{URL}}/api/bolsa/postulaciones
+Content-Type: application/json
+
+{
+  "oferta_id": null,
+  "tipo_bolsa": "institucional",
+  "tipo_postulacion": "espontanea",
+  "nombre": "Martín",
+  "apellido": "Pérez",
+  "dni": "38987654",
+  "email": "martin.perez@ejemplo.com",
+  "telefono": "1144332211",
+  "formacion": "Preceptoría / Equipo EOE",
+  "experiencia": "Acompañamiento estudiantil",
+  "cv_url": "https://ejemplo.com/cvs/martin-perez.pdf"
+}
+
+### 10. Listar postulaciones en panel administrativo
+GET {{URL}}/api/bolsa/postulaciones?tipo_bolsa=institucional
+Authorization: Bearer TU_TOKEN_AQUI
+
+### 11. Cambiar estado de postulación (pendiente | revision | aceptada | rechazada)
+PATCH {{URL}}/api/bolsa/postulaciones/1/estado
+Content-Type: application/json
+Authorization: Bearer TU_TOKEN_AQUI
+
+{
+  "estado": "revision"
+}
+
+### 12. Eliminar postulación y oferta
+DELETE {{URL}}/api/bolsa/postulaciones/1
+Authorization: Bearer TU_TOKEN_AQUI
+
+###
+DELETE {{URL}}/api/bolsa/ofertas/1
+Authorization: Bearer TU_TOKEN_AQUI

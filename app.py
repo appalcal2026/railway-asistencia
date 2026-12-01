@@ -2227,7 +2227,612 @@ def modificar_o_eliminar_evento_calendario(evento_id):
     finally:
         if cursor:
             cursor.close()
+# ============================================================
+# BOLSA DE TRABAJO - GENERAL E INSTITUCIONAL (CRUD + CV)
+# ============================================================
 
+TIPOS_BOLSA_VALIDOS = ("general", "institucional")
+ESTADOS_OFERTA_VALIDOS = ("borrador", "publicada", "pausada", "cerrada")
+TIPOS_POSTULACION_VALIDOS = ("oferta", "espontanea")
+ESTADOS_POSTULACION_VALIDOS = ("pendiente", "revision", "aceptada", "rechazada")
+EXTENSIONES_CV_PERMITIDAS = {"pdf"}
+
+
+def construir_url_archivo(nombre_archivo):
+    base_url = request.host_url.rstrip("/")
+    if base_url.startswith("http://") and "railway.app" in base_url:
+        base_url = "https://" + base_url[len("http://"):]
+    return f"{base_url}/uploads/{nombre_archivo}"
+
+
+def guardar_cv_archivo(archivo):
+    if not archivo or not archivo.filename:
+        return None, ("El archivo de CV en PDF es obligatorio.", 400)
+
+    nombre_orig = archivo.filename
+    if "." not in nombre_orig or nombre_orig.rsplit(".", 1)[1].lower() not in EXTENSIONES_CV_PERMITIDAS:
+        return None, ("Solo se admiten archivos de CV en formato PDF.", 400)
+
+    nombre_archivo = f"cv_{uuid.uuid4().hex}.pdf"
+    os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+    ruta_completa = os.path.join(UPLOAD_FOLDER, nombre_archivo)
+    archivo.save(ruta_completa)
+    return construir_url_archivo(nombre_archivo), None
+
+
+def serializar_oferta(fila):
+    return {
+        "id": fila[0],
+        "tipo_bolsa": fila[1],
+        "categoria": fila[2],
+        "titulo": fila[3],
+        "empresa": fila[4] or "",
+        "descripcion": fila[5],
+        "requisitos": fila[6] or "",
+        "ubicacion": fila[7] or "",
+        "modalidad": fila[8] or "",
+        "jornada": fila[9] or "",
+        "email_contacto": fila[10] or "",
+        "estado": fila[11],
+        "fecha_publicacion": fila[12].strftime("%Y-%m-%d %H:%M:%S") if hasattr(fila[12], "strftime") else (str(fila[12]) if fila[12] else None),
+        "fecha_cierre": fila[13].isoformat() if hasattr(fila[13], "isoformat") else (str(fila[13]) if fila[13] else None),
+        "fecha_creacion": fila[14].strftime("%Y-%m-%d %H:%M:%S") if hasattr(fila[14], "strftime") else str(fila[14] or ""),
+        "fecha_actualizacion": fila[15].strftime("%Y-%m-%d %H:%M:%S") if hasattr(fila[15], "strftime") else str(fila[15] or ""),
+    }
+
+
+def serializar_postulacion(fila):
+    return {
+        "id": fila[0],
+        "oferta_id": fila[1],
+        "tipo_bolsa": fila[2],
+        "tipo_postulacion": fila[3],
+        "nombre": fila[4],
+        "apellido": fila[5],
+        "dni": fila[6],
+        "email": fila[7],
+        "telefono": fila[8],
+        "formacion": fila[9] or "",
+        "experiencia": fila[10] or "",
+        "cv_url": fila[11],
+        "estado": fila[12],
+        "fecha_postulacion": fila[13].strftime("%Y-%m-%d %H:%M:%S") if hasattr(fila[13], "strftime") else str(fila[13] or ""),
+        "oferta_titulo": fila[14] if len(fila) > 14 else None,
+        "oferta_categoria": fila[15] if len(fila) > 15 else None,
+    }
+
+
+@app.route("/api/bolsa/ofertas", methods=["GET", "POST", "OPTIONS"])
+def gestionar_ofertas_bolsa():
+    if request.method == "OPTIONS":
+        return "", 200
+
+    cursor = None
+    try:
+        cursor = mysql.connection.cursor()
+
+        if request.method == "GET":
+            tipo_bolsa = str(request.args.get("tipo_bolsa") or "").strip().lower()
+            categoria = str(request.args.get("categoria") or "").strip()
+            estado = str(request.args.get("estado") or "").strip().lower()
+            solo_publicadas = str(request.args.get("solo_publicadas") or "").strip().lower() in ("1", "true", "si")
+
+            sql = """
+                SELECT
+                    id, tipo_bolsa, categoria, titulo, empresa, descripcion,
+                    requisitos, ubicacion, modalidad, jornada, email_contacto,
+                    estado, fecha_publicacion, fecha_cierre, fecha_creacion,
+                    fecha_actualizacion
+                FROM ofertas_trabajo
+                WHERE 1=1
+            """
+            params = []
+
+            if tipo_bolsa in TIPOS_BOLSA_VALIDOS:
+                sql += " AND tipo_bolsa = %s"
+                params.append(tipo_bolsa)
+            if categoria:
+                sql += " AND LOWER(TRIM(categoria)) = LOWER(TRIM(%s))"
+                params.append(categoria)
+            if solo_publicadas:
+                sql += " AND estado = 'publicada'"
+            elif estado in ESTADOS_OFERTA_VALIDOS:
+                sql += " AND estado = %s"
+                params.append(estado)
+
+            sql += " ORDER BY fecha_creacion DESC, id DESC"
+            cursor.execute(sql, params)
+            filas = cursor.fetchall()
+            return jsonify({"ofertas": [serializar_oferta(f) for f in filas]}), 200
+
+        _, _, error_auth = autorizar_personal_administrativo()
+        if error_auth:
+            return error_auth
+
+        datos = request.get_json(silent=True) or {}
+        tipo_bolsa = str(datos.get("tipo_bolsa") or "").strip().lower()
+        categoria = str(datos.get("categoria") or "").strip()
+        titulo = str(datos.get("titulo") or "").strip()
+        empresa = str(datos.get("empresa") or "Instituto Sagrado Corazón Alcal").strip()
+        descripcion = str(datos.get("descripcion") or "").strip()
+        requisitos = str(datos.get("requisitos") or "").strip() or None
+        ubicacion = str(datos.get("ubicacion") or "").strip() or None
+        modalidad = str(datos.get("modalidad") or "").strip() or None
+        jornada = str(datos.get("jornada") or "").strip() or None
+        email_contacto = str(datos.get("email_contacto") or "").strip() or None
+        estado = str(datos.get("estado") or "borrador").strip().lower()
+        fecha_cierre = str(datos.get("fecha_cierre") or "").strip() or None
+
+        if tipo_bolsa not in TIPOS_BOLSA_VALIDOS:
+            return jsonify({"error": "tipo_bolsa debe ser 'general' o 'institucional'."}), 400
+        if not categoria or not titulo or not descripcion:
+            return jsonify({"error": "Categoría, título y descripción son obligatorios."}), 400
+        if estado not in ESTADOS_OFERTA_VALIDOS:
+            estado = "borrador"
+
+        sql = """
+            INSERT INTO ofertas_trabajo (
+                tipo_bolsa, categoria, titulo, empresa, descripcion,
+                requisitos, ubicacion, modalidad, jornada, email_contacto,
+                estado, fecha_publicacion, fecha_cierre
+            ) VALUES (
+                %s, %s, %s, %s, %s,
+                %s, %s, %s, %s, %s,
+                %s, IF(%s = 'publicada', NOW(), NULL), %s
+            )
+        """
+        cursor.execute(
+            sql,
+            (
+                tipo_bolsa, categoria, titulo, empresa, descripcion,
+                requisitos, ubicacion, modalidad, jornada, email_contacto,
+                estado, estado, fecha_cierre
+            ),
+        )
+        mysql.connection.commit()
+        nuevo_id = cursor.lastrowid
+
+        cursor.execute("""
+            SELECT
+                id, tipo_bolsa, categoria, titulo, empresa, descripcion,
+                requisitos, ubicacion, modalidad, jornada, email_contacto,
+                estado, fecha_publicacion, fecha_cierre, fecha_creacion,
+                fecha_actualizacion
+            FROM ofertas_trabajo
+            WHERE id = %s
+        """, (nuevo_id,))
+        fila = cursor.fetchone()
+
+        return jsonify({
+            "mensaje": "Oferta laboral creada correctamente.",
+            "oferta": serializar_oferta(fila)
+        }), 201
+
+    except Exception as e:
+        if mysql and getattr(mysql, "connection", None):
+            mysql.connection.rollback()
+        print("ERROR EN /api/bolsa/ofertas:", repr(e), flush=True)
+        return jsonify({"error": f"Error al gestionar ofertas: {str(e)}"}), 500
+
+    finally:
+        if cursor:
+            cursor.close()
+
+
+@app.route("/api/bolsa/ofertas/<int:oferta_id>", methods=["GET", "PUT", "DELETE", "OPTIONS"])
+def detalle_modificar_eliminar_oferta(oferta_id):
+    if request.method == "OPTIONS":
+        return "", 200
+
+    cursor = None
+    try:
+        cursor = mysql.connection.cursor()
+
+        if request.method == "GET":
+            cursor.execute("""
+                SELECT
+                    id, tipo_bolsa, categoria, titulo, empresa, descripcion,
+                    requisitos, ubicacion, modalidad, jornada, email_contacto,
+                    estado, fecha_publicacion, fecha_cierre, fecha_creacion,
+                    fecha_actualizacion
+                FROM ofertas_trabajo
+                WHERE id = %s
+            """, (oferta_id,))
+            fila = cursor.fetchone()
+            if not fila:
+                return jsonify({"error": "Oferta no encontrada."}), 404
+            return jsonify({"oferta": serializar_oferta(fila)}), 200
+
+        _, _, error_auth = autorizar_personal_administrativo()
+        if error_auth:
+            return error_auth
+
+        if request.method == "DELETE":
+            cursor.execute("DELETE FROM ofertas_trabajo WHERE id = %s", (oferta_id,))
+            mysql.connection.commit()
+            if cursor.rowcount == 0:
+                return jsonify({"error": "Oferta no encontrada."}), 404
+            return jsonify({"mensaje": "Oferta eliminada correctamente."}), 200
+
+        datos = request.get_json(silent=True) or {}
+        cursor.execute("""
+            SELECT
+                id, tipo_bolsa, categoria, titulo, empresa, descripcion,
+                requisitos, ubicacion, modalidad, jornada, email_contacto,
+                estado, fecha_publicacion, fecha_cierre, fecha_creacion,
+                fecha_actualizacion
+            FROM ofertas_trabajo
+            WHERE id = %s
+        """, (oferta_id,))
+        actual = cursor.fetchone()
+        if not actual:
+            return jsonify({"error": "Oferta no encontrada."}), 404
+
+        tipo_bolsa = str(datos.get("tipo_bolsa") or actual[1]).strip().lower()
+        categoria = str(datos.get("categoria") if "categoria" in datos else actual[2]).strip()
+        titulo = str(datos.get("titulo") if "titulo" in datos else actual[3]).strip()
+        empresa = str(datos.get("empresa") if "empresa" in datos else (actual[4] or "")).strip() or None
+        descripcion = str(datos.get("descripcion") if "descripcion" in datos else actual[5]).strip()
+        requisitos = str(datos.get("requisitos") if "requisitos" in datos else (actual[6] or "")).strip() or None
+        ubicacion = str(datos.get("ubicacion") if "ubicacion" in datos else (actual[7] or "")).strip() or None
+        modalidad = str(datos.get("modalidad") if "modalidad" in datos else (actual[8] or "")).strip() or None
+        jornada = str(datos.get("jornada") if "jornada" in datos else (actual[9] or "")).strip() or None
+        email_contacto = str(datos.get("email_contacto") if "email_contacto" in datos else (actual[10] or "")).strip() or None
+        estado = str(datos.get("estado") or actual[11]).strip().lower()
+        fecha_cierre = (
+            str(datos.get("fecha_cierre") or "").strip() or None
+            if "fecha_cierre" in datos
+            else (actual[13].isoformat() if hasattr(actual[13], "isoformat") else actual[13])
+        )
+
+        if tipo_bolsa not in TIPOS_BOLSA_VALIDOS:
+            return jsonify({"error": "tipo_bolsa inválido."}), 400
+        if estado not in ESTADOS_OFERTA_VALIDOS:
+            return jsonify({"error": "Estado de oferta inválido."}), 400
+        if not categoria or not titulo or not descripcion:
+            return jsonify({"error": "Categoría, título y descripción no pueden estar vacíos."}), 400
+
+        cursor.execute("""
+            UPDATE ofertas_trabajo
+            SET tipo_bolsa = %s,
+                categoria = %s,
+                titulo = %s,
+                empresa = %s,
+                descripcion = %s,
+                requisitos = %s,
+                ubicacion = %s,
+                modalidad = %s,
+                jornada = %s,
+                email_contacto = %s,
+                estado = %s,
+                fecha_publicacion = IF(
+                    %s = 'publicada' AND fecha_publicacion IS NULL,
+                    NOW(),
+                    fecha_publicacion
+                ),
+                fecha_cierre = %s
+            WHERE id = %s
+        """, (
+            tipo_bolsa, categoria, titulo, empresa, descripcion,
+            requisitos, ubicacion, modalidad, jornada, email_contacto,
+            estado, estado, fecha_cierre, oferta_id
+        ))
+        mysql.connection.commit()
+
+        cursor.execute("""
+            SELECT
+                id, tipo_bolsa, categoria, titulo, empresa, descripcion,
+                requisitos, ubicacion, modalidad, jornada, email_contacto,
+                estado, fecha_publicacion, fecha_cierre, fecha_creacion,
+                fecha_actualizacion
+            FROM ofertas_trabajo
+            WHERE id = %s
+        """, (oferta_id,))
+        actualizada = cursor.fetchone()
+
+        return jsonify({
+            "mensaje": "Oferta actualizada correctamente.",
+            "oferta": serializar_oferta(actualizada)
+        }), 200
+
+    except Exception as e:
+        if mysql and getattr(mysql, "connection", None):
+            mysql.connection.rollback()
+        print("ERROR EN /api/bolsa/ofertas/<id>:", repr(e), flush=True)
+        return jsonify({"error": f"Error al procesar la oferta: {str(e)}"}), 500
+
+    finally:
+        if cursor:
+            cursor.close()
+
+
+@app.route("/api/bolsa/ofertas/<int:oferta_id>/estado", methods=["PATCH", "OPTIONS"])
+def cambiar_estado_oferta_bolsa(oferta_id):
+    if request.method == "OPTIONS":
+        return "", 200
+
+    _, _, error_auth = autorizar_personal_administrativo()
+    if error_auth:
+        return error_auth
+
+    datos = request.get_json(silent=True) or {}
+    nuevo_estado = str(datos.get("estado") or "").strip().lower()
+    if nuevo_estado not in ESTADOS_OFERTA_VALIDOS:
+        return jsonify({"error": "Estado inválido. Use: borrador, publicada, pausada o cerrada."}), 400
+
+    cursor = None
+    try:
+        cursor = mysql.connection.cursor()
+        cursor.execute("""
+            UPDATE ofertas_trabajo
+            SET estado = %s,
+                fecha_publicacion = IF(
+                    %s = 'publicada' AND fecha_publicacion IS NULL,
+                    NOW(),
+                    fecha_publicacion
+                )
+            WHERE id = %s
+        """, (nuevo_estado, nuevo_estado, oferta_id))
+        mysql.connection.commit()
+
+        if cursor.rowcount == 0:
+            return jsonify({"error": "Oferta no encontrada."}), 404
+
+        cursor.execute("""
+            SELECT
+                id, tipo_bolsa, categoria, titulo, empresa, descripcion,
+                requisitos, ubicacion, modalidad, jornada, email_contacto,
+                estado, fecha_publicacion, fecha_cierre, fecha_creacion,
+                fecha_actualizacion
+            FROM ofertas_trabajo
+            WHERE id = %s
+        """, (oferta_id,))
+        fila = cursor.fetchone()
+
+        return jsonify({
+            "mensaje": "Estado de oferta actualizado.",
+            "oferta": serializar_oferta(fila)
+        }), 200
+
+    except Exception as e:
+        if mysql and getattr(mysql, "connection", None):
+            mysql.connection.rollback()
+        print("ERROR EN PATCH /api/bolsa/ofertas/<id>/estado:", repr(e), flush=True)
+        return jsonify({"error": f"Error al cambiar estado: {str(e)}"}), 500
+
+    finally:
+        if cursor:
+            cursor.close()
+
+
+@app.route("/api/bolsa/postulaciones", methods=["GET", "POST", "OPTIONS"])
+def gestionar_postulaciones_bolsa():
+    if request.method == "OPTIONS":
+        return "", 200
+
+    cursor = None
+    try:
+        cursor = mysql.connection.cursor()
+
+        if request.method == "GET":
+            _, _, error_auth = autorizar_personal_administrativo()
+            if error_auth:
+                return error_auth
+
+            tipo_bolsa = str(request.args.get("tipo_bolsa") or "").strip().lower()
+            estado = str(request.args.get("estado") or "").strip().lower()
+            oferta_id = request.args.get("oferta_id")
+
+            sql = """
+                SELECT
+                    p.id, p.oferta_id, p.tipo_bolsa, p.tipo_postulacion,
+                    p.nombre, p.apellido, p.dni, p.email, p.telefono,
+                    p.formacion, p.experiencia, p.cv_url, p.estado,
+                    p.fecha_postulacion, o.titulo, o.categoria
+                FROM postulaciones_trabajo p
+                LEFT JOIN ofertas_trabajo o ON o.id = p.oferta_id
+                WHERE 1=1
+            """
+            params = []
+
+            if tipo_bolsa in TIPOS_BOLSA_VALIDOS:
+                sql += " AND p.tipo_bolsa = %s"
+                params.append(tipo_bolsa)
+            if estado in ESTADOS_POSTULACION_VALIDOS:
+                sql += " AND p.estado = %s"
+                params.append(estado)
+            if oferta_id:
+                try:
+                    sql += " AND p.oferta_id = %s"
+                    params.append(int(oferta_id))
+                except ValueError:
+                    return jsonify({"error": "oferta_id debe ser un número entero."}), 400
+
+            sql += " ORDER BY p.fecha_postulacion DESC, p.id DESC"
+            cursor.execute(sql, params)
+            filas = cursor.fetchall()
+            return jsonify({"postulaciones": [serializar_postulacion(f) for f in filas]}), 200
+
+        if request.content_type and "multipart/form-data" in request.content_type:
+            form = request.form
+            oferta_id_raw = form.get("oferta_id")
+            tipo_bolsa = str(form.get("tipo_bolsa") or "").strip().lower()
+            tipo_postulacion = str(form.get("tipo_postulacion") or "").strip().lower()
+            nombre = str(form.get("nombre") or "").strip()
+            apellido = str(form.get("apellido") or "").strip()
+            dni = str(form.get("dni") or "").strip()
+            email = str(form.get("email") or "").strip()
+            telefono = str(form.get("telefono") or "").strip()
+            formacion = str(form.get("formacion") or "").strip() or None
+            experiencia = str(form.get("experiencia") or "").strip() or None
+
+            cv_url, err_cv = guardar_cv_archivo(request.files.get("cv"))
+            if err_cv:
+                return jsonify({"error": err_cv[0]}), err_cv[1]
+        else:
+            datos = request.get_json(silent=True) or {}
+            oferta_id_raw = datos.get("oferta_id")
+            tipo_bolsa = str(datos.get("tipo_bolsa") or "").strip().lower()
+            tipo_postulacion = str(datos.get("tipo_postulacion") or "").strip().lower()
+            nombre = str(datos.get("nombre") or "").strip()
+            apellido = str(datos.get("apellido") or "").strip()
+            dni = str(datos.get("dni") or "").strip()
+            email = str(datos.get("email") or "").strip()
+            telefono = str(datos.get("telefono") or "").strip()
+            formacion = str(datos.get("formacion") or "").strip() or None
+            experiencia = str(datos.get("experiencia") or "").strip() or None
+            cv_url = str(datos.get("cv_url") or "").strip()
+            if not cv_url:
+                return jsonify({"error": "Debe adjuntar un CV en PDF o indicar cv_url."}), 400
+
+        if tipo_bolsa not in TIPOS_BOLSA_VALIDOS:
+            return jsonify({"error": "tipo_bolsa debe ser 'general' o 'institucional'."}), 400
+        if tipo_postulacion not in TIPOS_POSTULACION_VALIDOS:
+            return jsonify({"error": "tipo_postulacion debe ser 'oferta' o 'espontanea'."}), 400
+        if not nombre or not apellido or not dni or not email or not telefono:
+            return jsonify({"error": "Nombre, apellido, DNI, email y teléfono son obligatorios."}), 400
+
+        oferta_id = None
+        if oferta_id_raw not in (None, "", "null"):
+            try:
+                oferta_id = int(oferta_id_raw)
+            except (ValueError, TypeError):
+                return jsonify({"error": "oferta_id inválido."}), 400
+
+        if tipo_postulacion == "oferta" and oferta_id is None:
+            return jsonify({"error": "Debe indicar oferta_id cuando tipo_postulacion es 'oferta'."}), 400
+
+        if oferta_id is not None:
+            cursor.execute("SELECT id FROM ofertas_trabajo WHERE id = %s", (oferta_id,))
+            if not cursor.fetchone():
+                return jsonify({"error": "La oferta seleccionada no existe."}), 404
+
+        cursor.execute("""
+            INSERT INTO postulaciones_trabajo (
+                oferta_id, tipo_bolsa, tipo_postulacion,
+                nombre, apellido, dni, email, telefono,
+                formacion, experiencia, cv_url
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """, (
+            oferta_id, tipo_bolsa, tipo_postulacion,
+            nombre, apellido, dni, email, telefono,
+            formacion, experiencia, cv_url
+        ))
+        mysql.connection.commit()
+        nuevo_id = cursor.lastrowid
+
+        cursor.execute("""
+            SELECT
+                p.id, p.oferta_id, p.tipo_bolsa, p.tipo_postulacion,
+                p.nombre, p.apellido, p.dni, p.email, p.telefono,
+                p.formacion, p.experiencia, p.cv_url, p.estado,
+                p.fecha_postulacion, o.titulo, o.categoria
+            FROM postulaciones_trabajo p
+            LEFT JOIN ofertas_trabajo o ON o.id = p.oferta_id
+            WHERE p.id = %s
+        """, (nuevo_id,))
+        fila = cursor.fetchone()
+
+        return jsonify({
+            "mensaje": "Postulación enviada correctamente.",
+            "postulacion": serializar_postulacion(fila)
+        }), 201
+
+    except Exception as e:
+        if mysql and getattr(mysql, "connection", None):
+            mysql.connection.rollback()
+        print("ERROR EN /api/bolsa/postulaciones:", repr(e), flush=True)
+        return jsonify({"error": f"Error al procesar la postulación: {str(e)}"}), 500
+
+    finally:
+        if cursor:
+            cursor.close()
+
+
+@app.route("/api/bolsa/postulaciones/<int:postulacion_id>/estado", methods=["PATCH", "OPTIONS"])
+def actualizar_estado_postulacion_bolsa(postulacion_id):
+    if request.method == "OPTIONS":
+        return "", 200
+
+    _, _, error_auth = autorizar_personal_administrativo()
+    if error_auth:
+        return error_auth
+
+    datos = request.get_json(silent=True) or {}
+    nuevo_estado = str(datos.get("estado") or "").strip().lower()
+    if nuevo_estado not in ESTADOS_POSTULACION_VALIDOS:
+        return jsonify({"error": "Estado inválido. Use: pendiente, revision, aceptada o rechazada."}), 400
+
+    cursor = None
+    try:
+        cursor = mysql.connection.cursor()
+        cursor.execute("""
+            UPDATE postulaciones_trabajo
+            SET estado = %s
+            WHERE id = %s
+        """, (nuevo_estado, postulacion_id))
+        mysql.connection.commit()
+
+        if cursor.rowcount == 0:
+            return jsonify({"error": "Postulación no encontrada."}), 404
+
+        cursor.execute("""
+            SELECT
+                p.id, p.oferta_id, p.tipo_bolsa, p.tipo_postulacion,
+                p.nombre, p.apellido, p.dni, p.email, p.telefono,
+                p.formacion, p.experiencia, p.cv_url, p.estado,
+                p.fecha_postulacion, o.titulo, o.categoria
+            FROM postulaciones_trabajo p
+            LEFT JOIN ofertas_trabajo o ON o.id = p.oferta_id
+            WHERE p.id = %s
+        """, (postulacion_id,))
+        fila = cursor.fetchone()
+
+        return jsonify({
+            "mensaje": "Estado de postulación actualizado.",
+            "postulacion": serializar_postulacion(fila)
+        }), 200
+
+    except Exception as e:
+        if mysql and getattr(mysql, "connection", None):
+            mysql.connection.rollback()
+        print("ERROR EN PATCH /api/bolsa/postulaciones/<id>/estado:", repr(e), flush=True)
+        return jsonify({"error": f"Error al actualizar estado de postulación: {str(e)}"}), 500
+
+    finally:
+        if cursor:
+            cursor.close()
+
+
+@app.route("/api/bolsa/postulaciones/<int:postulacion_id>", methods=["DELETE", "OPTIONS"])
+def eliminar_postulacion_bolsa(postulacion_id):
+    if request.method == "OPTIONS":
+        return "", 200
+
+    _, _, error_auth = autorizar_personal_administrativo()
+    if error_auth:
+        return error_auth
+
+    cursor = None
+    try:
+        cursor = mysql.connection.cursor()
+        cursor.execute("DELETE FROM postulaciones_trabajo WHERE id = %s", (postulacion_id,))
+        mysql.connection.commit()
+
+        if cursor.rowcount == 0:
+            return jsonify({"error": "Postulación no encontrada."}), 404
+
+        return jsonify({"mensaje": "Postulación eliminada correctamente."}), 200
+
+    except Exception as e:
+        if mysql and getattr(mysql, "connection", None):
+            mysql.connection.rollback()
+        print("ERROR EN DELETE /api/bolsa/postulaciones/<id>:", repr(e), flush=True)
+        return jsonify({"error": f"Error al eliminar postulación: {str(e)}"}), 500
+
+    finally:
+        if cursor:
+            cursor.close()
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
