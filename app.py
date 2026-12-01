@@ -2834,6 +2834,608 @@ def eliminar_postulacion_bolsa(postulacion_id):
         if cursor:
             cursor.close()
 
+
+# ============================================================
+# SEGUIMIENTO DE EGRESADOS - FORMULARIO DEL EXALUMNO
+# ============================================================
+
+@app.route("/api/egresado/seguimiento", methods=["GET", "OPTIONS"])
+def obtener_seguimiento_egresado():
+
+    if request.method == "OPTIONS":
+        return "", 200
+
+    user_id = obtener_usuario_del_token()
+
+    if not user_id:
+        return jsonify({"error": "La sesión no es válida o venció."}), 401
+
+    cursor = None
+
+    try:
+        cursor = mysql.connection.cursor()
+
+        cursor.execute("""
+            SELECT
+                u.perfil_idperfil,
+                r.nombre_rol,
+                p.es_exalumno
+            FROM usuario u
+            LEFT JOIN roles r ON r.idINT = u.rol_id
+            LEFT JOIN perfil p ON p.idperfil = u.perfil_idperfil
+            WHERE u.id = %s
+            LIMIT 1
+        """, (user_id,))
+
+        usuario = cursor.fetchone()
+
+        if not usuario:
+            return jsonify({"error": "No se encontró el usuario."}), 404
+
+        perfil_id = usuario[0]
+        rol = validar_rol(usuario[1])
+        es_exalumno = usuario[2]
+
+        if rol != "ex_alumno" or es_exalumno != 1:
+            return jsonify({
+                "error": "Esta sección es exclusiva para exalumnos confirmados."
+            }), 403
+
+        if perfil_id is None:
+            return jsonify({
+                "error": "El usuario no tiene un perfil asociado."
+            }), 409
+
+        cursor.execute("""
+            SELECT
+                trabaja_actualmente,
+                lugar_trabajo,
+                puesto_trabajo,
+                estudia_actualmente,
+                institucion_educativa,
+                carrera,
+                anio_cursado,
+                realiza_otras_actividades,
+                otras_actividades,
+                informacion_adicional
+            FROM seguimiento_egresados
+            WHERE perfil_idperfil = %s
+            LIMIT 1
+        """, (perfil_id,))
+
+        datos = cursor.fetchone()
+
+        if not datos:
+            return jsonify({"seguimiento": None}), 200
+
+        return jsonify({
+            "seguimiento": {
+                "trabaja_actualmente": datos[0],
+                "lugar_trabajo": datos[1] or "",
+                "puesto_trabajo": datos[2] or "",
+                "estudia_actualmente": datos[3],
+                "institucion_educativa": datos[4] or "",
+                "carrera": datos[5] or "",
+                "anio_cursado": datos[6] or "",
+                "realiza_otras_actividades": datos[7],
+                "otras_actividades": datos[8] or "",
+                "informacion_adicional": datos[9] or ""
+            }
+        }), 200
+
+    except Exception as e:
+        print("ERROR AL OBTENER SEGUIMIENTO:", str(e), flush=True)
+        return jsonify({
+            "error": "No se pudo cargar el seguimiento."
+        }), 500
+
+    finally:
+        if cursor:
+            cursor.close()
+
+
+@app.route("/api/egresado/seguimiento", methods=["POST", "OPTIONS"])
+def guardar_seguimiento_egresado():
+
+    if request.method == "OPTIONS":
+        return "", 200
+
+    user_id = obtener_usuario_del_token()
+
+    if not user_id:
+        return jsonify({"error": "La sesión no es válida o venció."}), 401
+
+    datos = request.get_json(silent=True) or {}
+
+    def obtener_si_no(campo):
+        valor = datos.get(campo)
+
+        if valor in (None, "", "null"):
+            return None
+
+        if valor is True or valor == 1 or valor == "1":
+            return 1
+
+        if valor is False or valor == 0 or valor == "0":
+            return 0
+
+        raise ValueError(
+            "El campo " + campo + " debe ser Sí, No o estar vacío."
+        )
+
+    try:
+        trabaja = obtener_si_no("trabaja_actualmente")
+        estudia = obtener_si_no("estudia_actualmente")
+        otras = obtener_si_no("realiza_otras_actividades")
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+
+    lugar_trabajo = str(datos.get("lugar_trabajo") or "").strip()
+    puesto_trabajo = str(datos.get("puesto_trabajo") or "").strip()
+    institucion = str(datos.get("institucion_educativa") or "").strip()
+    carrera = str(datos.get("carrera") or "").strip()
+    anio = str(datos.get("anio_cursado") or "").strip()
+    otras_actividades = str(datos.get("otras_actividades") or "").strip()
+    informacion_adicional = str(datos.get("informacion_adicional") or "").strip()
+
+    campos_texto = [
+        lugar_trabajo,
+        puesto_trabajo,
+        institucion,
+        carrera,
+        anio
+    ]
+
+    if any(len(campo) > 255 for campo in campos_texto):
+        return jsonify({
+            "error": "Uno de los campos supera los 255 caracteres."
+        }), 400
+
+    cursor = None
+
+    try:
+        cursor = mysql.connection.cursor()
+
+        cursor.execute("""
+            SELECT
+                u.perfil_idperfil,
+                r.nombre_rol,
+                p.es_exalumno
+            FROM usuario u
+            LEFT JOIN roles r ON r.idINT = u.rol_id
+            LEFT JOIN perfil p ON p.idperfil = u.perfil_idperfil
+            WHERE u.id = %s
+            LIMIT 1
+        """, (user_id,))
+
+        usuario = cursor.fetchone()
+
+        if not usuario:
+            return jsonify({"error": "No se encontró el usuario."}), 404
+
+        perfil_id = usuario[0]
+        rol = validar_rol(usuario[1])
+        es_exalumno = usuario[2]
+
+        if rol != "ex_alumno" or es_exalumno != 1:
+            return jsonify({
+                "error": "No tenés permiso para guardar estas respuestas."
+            }), 403
+
+        if perfil_id is None:
+            return jsonify({
+                "error": "El usuario no tiene un perfil asociado."
+            }), 409
+
+        cursor.execute("""
+            INSERT INTO seguimiento_egresados (
+                perfil_idperfil,
+                trabaja_actualmente,
+                lugar_trabajo,
+                puesto_trabajo,
+                estudia_actualmente,
+                institucion_educativa,
+                carrera,
+                anio_cursado,
+                realiza_otras_actividades,
+                otras_actividades,
+                informacion_adicional
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON DUPLICATE KEY UPDATE
+                trabaja_actualmente = VALUES(trabaja_actualmente),
+                lugar_trabajo = VALUES(lugar_trabajo),
+                puesto_trabajo = VALUES(puesto_trabajo),
+                estudia_actualmente = VALUES(estudia_actualmente),
+                institucion_educativa = VALUES(institucion_educativa),
+                carrera = VALUES(carrera),
+                anio_cursado = VALUES(anio_cursado),
+                realiza_otras_actividades = VALUES(realiza_otras_actividades),
+                otras_actividades = VALUES(otras_actividades),
+                informacion_adicional = VALUES(informacion_adicional)
+        """, (
+            perfil_id,
+            trabaja,
+            lugar_trabajo,
+            puesto_trabajo,
+            estudia,
+            institucion,
+            carrera,
+            anio,
+            otras,
+            otras_actividades,
+            informacion_adicional
+        ))
+
+        mysql.connection.commit()
+
+        return jsonify({
+            "mensaje": "Tus respuestas se guardaron correctamente."
+        }), 200
+
+    except Exception as e:
+        if cursor:
+            mysql.connection.rollback()
+
+        print("ERROR AL GUARDAR SEGUIMIENTO:", str(e), flush=True)
+
+        return jsonify({
+            "error": "No se pudieron guardar las respuestas."
+        }), 500
+
+    finally:
+        if cursor:
+            cursor.close()
+
+
+# ============================================================
+# SEGUIMIENTO DE EGRESADOS - ADMINISTRACIÓN
+# Acceso exclusivo para Administrador y Secretaría
+# ============================================================
+
+# ------------------------------------------------------------
+# 1. LISTADO DE EGRESADOS
+# ------------------------------------------------------------
+
+@app.route("/api/administracion/egresados", methods=["GET", "OPTIONS"])
+def listar_egresados():
+
+    if request.method == "OPTIONS":
+        return "", 200
+
+    user_id, rol, error = autorizar_seguimiento_egresados()
+
+    if error:
+        return error
+
+    cursor = None
+
+    try:
+        cursor = mysql.connection.cursor()
+
+        cursor.execute("""
+            SELECT
+                p.idperfil,
+                u.id,
+                u.nombre,
+                u.apellido,
+                u.email,
+                p.telefono,
+                p.orientacion,
+                (
+                    SELECT ea.anio_egreso
+                    FROM ex_alumno ea
+                    WHERE ea.perfil_idperfil = p.idperfil
+                    ORDER BY ea.idex_alumno DESC
+                    LIMIT 1
+                ) AS anio_egreso,
+                s.fecha_ultima_respuesta
+            FROM usuario u
+            INNER JOIN perfil p
+                ON p.idperfil = u.perfil_idperfil
+            INNER JOIN roles r
+                ON r.idINT = u.rol_id
+            LEFT JOIN seguimiento_egresados s
+                ON s.perfil_idperfil = p.idperfil
+            WHERE LOWER(REPLACE(REPLACE(r.nombre_rol, '-', '_'), ' ', '_'))
+                IN ('exalumno', 'ex_alumno')
+                AND p.es_exalumno = 1
+            ORDER BY u.apellido ASC, u.nombre ASC
+        """)
+
+        resultados = cursor.fetchall()
+
+        egresados = []
+
+        for fila in resultados:
+            egresados.append({
+                "perfil_idperfil": fila[0],
+                "usuario_id": fila[1],
+                "nombre": fila[2] or "",
+                "apellido": fila[3] or "",
+                "email": fila[4] or "",
+                "telefono": fila[5] or "",
+                "orientacion": fila[6] or "",
+                "anio_egreso": fila[7],
+                "fecha_ultima_respuesta": fila[8]
+            })
+
+        return jsonify({
+            "egresados": egresados,
+            "total": len(egresados)
+        }), 200
+
+    except Exception as e:
+        print("ERROR AL LISTAR EGRESADOS:", str(e), flush=True)
+
+        return jsonify({
+            "error": "No se pudo obtener el listado de egresados."
+        }), 500
+
+    finally:
+        if cursor:
+            cursor.close()
+
+
+# ------------------------------------------------------------
+# 2. FICHA INDIVIDUAL E HISTORIAL DE CONTACTOS
+# ------------------------------------------------------------
+
+@app.route(
+    "/api/administracion/egresados/<int:perfil_id>",
+    methods=["GET", "OPTIONS"]
+)
+def obtener_ficha_egresado(perfil_id):
+
+    if request.method == "OPTIONS":
+        return "", 200
+
+    user_id, rol, error = autorizar_seguimiento_egresados()
+
+    if error:
+        return error
+
+    cursor = None
+
+    try:
+        cursor = mysql.connection.cursor()
+
+        cursor.execute("""
+            SELECT
+                p.idperfil,
+                u.id,
+                u.nombre,
+                u.apellido,
+                u.email,
+                p.telefono,
+                p.orientacion,
+                (
+                    SELECT ea.anio_egreso
+                    FROM ex_alumno ea
+                    WHERE ea.perfil_idperfil = p.idperfil
+                    ORDER BY ea.idex_alumno DESC
+                    LIMIT 1
+                ) AS anio_egreso
+            FROM perfil p
+            INNER JOIN usuario u
+                ON u.perfil_idperfil = p.idperfil
+            INNER JOIN roles r
+                ON r.idINT = u.rol_id
+            WHERE p.idperfil = %s
+                AND p.es_exalumno = 1
+                AND LOWER(REPLACE(REPLACE(r.nombre_rol, '-', '_'), ' ', '_'))
+                    IN ('exalumno', 'ex_alumno')
+            LIMIT 1
+        """, (perfil_id,))
+
+        fila = cursor.fetchone()
+
+        if not fila:
+            return jsonify({
+                "error": "No se encontró el egresado solicitado."
+            }), 404
+
+        egresado = {
+            "perfil_idperfil": fila[0],
+            "usuario_id": fila[1],
+            "nombre": fila[2] or "",
+            "apellido": fila[3] or "",
+            "email": fila[4] or "",
+            "telefono": fila[5] or "",
+            "orientacion": fila[6] or "",
+            "anio_egreso": fila[7]
+        }
+
+        cursor.execute("""
+            SELECT
+                trabaja_actualmente,
+                lugar_trabajo,
+                puesto_trabajo,
+                estudia_actualmente,
+                institucion_educativa,
+                carrera,
+                anio_cursado,
+                realiza_otras_actividades,
+                otras_actividades,
+                informacion_adicional,
+                fecha_primera_respuesta,
+                fecha_ultima_respuesta
+            FROM seguimiento_egresados
+            WHERE perfil_idperfil = %s
+            LIMIT 1
+        """, (perfil_id,))
+
+        fila_seguimiento = cursor.fetchone()
+
+        seguimiento = None
+
+        if fila_seguimiento:
+            seguimiento = {
+                "trabaja_actualmente": fila_seguimiento[0],
+                "lugar_trabajo": fila_seguimiento[1] or "",
+                "puesto_trabajo": fila_seguimiento[2] or "",
+                "estudia_actualmente": fila_seguimiento[3],
+                "institucion_educativa": fila_seguimiento[4] or "",
+                "carrera": fila_seguimiento[5] or "",
+                "anio_cursado": fila_seguimiento[6] or "",
+                "realiza_otras_actividades": fila_seguimiento[7],
+                "otras_actividades": fila_seguimiento[8] or "",
+                "informacion_adicional": fila_seguimiento[9] or "",
+                "fecha_primera_respuesta": fila_seguimiento[10],
+                "fecha_ultima_respuesta": fila_seguimiento[11]
+            }
+
+        cursor.execute("""
+            SELECT
+                h.id,
+                h.informacion_obtenida,
+                h.observaciones,
+                h.fecha_contacto,
+                h.usuario_contacto_id,
+                uc.nombre,
+                uc.apellido
+            FROM historial_contacto_egresados h
+            LEFT JOIN usuario uc
+                ON uc.id = h.usuario_contacto_id
+            WHERE h.perfil_idperfil = %s
+            ORDER BY h.fecha_contacto DESC, h.id DESC
+        """, (perfil_id,))
+
+        filas_historial = cursor.fetchall()
+
+        historial = []
+
+        for contacto in filas_historial:
+            historial.append({
+                "id": contacto[0],
+                "informacion_obtenida": contacto[1] or "",
+                "observaciones": contacto[2] or "",
+                "fecha_contacto": contacto[3],
+                "usuario_contacto_id": contacto[4],
+                "usuario_contacto": (
+                    " ".join(
+                        parte for parte in (contacto[5], contacto[6])
+                        if parte
+                    )
+                    if contacto[5] or contacto[6]
+                    else "Usuario no disponible"
+                )
+            })
+
+        return jsonify({
+            "egresado": egresado,
+            "seguimiento": seguimiento,
+            "historial_contactos": historial
+        }), 200
+
+    except Exception as e:
+        print("ERROR AL OBTENER FICHA DE EGRESADO:", str(e), flush=True)
+
+        return jsonify({
+            "error": "No se pudo cargar la ficha del egresado."
+        }), 500
+
+    finally:
+        if cursor:
+            cursor.close()
+
+
+# ------------------------------------------------------------
+# 3. REGISTRAR UN CONTACTO CON EL EGRESADO
+# ------------------------------------------------------------
+
+@app.route(
+    "/api/administracion/egresados/<int:perfil_id>/contactos",
+    methods=["POST", "OPTIONS"]
+)
+def registrar_contacto_egresado(perfil_id):
+
+    if request.method == "OPTIONS":
+        return "", 200
+
+    user_id, rol, error = autorizar_seguimiento_egresados()
+
+    if error:
+        return error
+
+    datos = request.get_json(silent=True) or {}
+
+    informacion = str(
+        datos.get("informacion_obtenida") or ""
+    ).strip()
+
+    observaciones = str(
+        datos.get("observaciones") or ""
+    ).strip()
+
+    if not informacion and not observaciones:
+        return jsonify({
+            "error": "Completá la información obtenida o las observaciones."
+        }), 400
+
+    cursor = None
+
+    try:
+        cursor = mysql.connection.cursor()
+
+        cursor.execute("""
+            SELECT p.idperfil
+            FROM perfil p
+            INNER JOIN usuario u
+                ON u.perfil_idperfil = p.idperfil
+            INNER JOIN roles r
+                ON r.idINT = u.rol_id
+            WHERE p.idperfil = %s
+                AND p.es_exalumno = 1
+                AND LOWER(REPLACE(REPLACE(r.nombre_rol, '-', '_'), ' ', '_'))
+                    IN ('exalumno', 'ex_alumno')
+            LIMIT 1
+        """, (perfil_id,))
+
+        egresado = cursor.fetchone()
+
+        if not egresado:
+            return jsonify({
+                "error": "No se encontró el egresado solicitado."
+            }), 404
+
+        cursor.execute("""
+            INSERT INTO historial_contacto_egresados (
+                perfil_idperfil,
+                usuario_contacto_id,
+                informacion_obtenida,
+                observaciones
+            )
+            VALUES (%s, %s, %s, %s)
+        """, (
+            perfil_id,
+            user_id,
+            informacion,
+            observaciones
+        ))
+
+        mysql.connection.commit()
+
+        return jsonify({
+            "mensaje": "El contacto se registró correctamente.",
+            "id": cursor.lastrowid
+        }), 201
+
+    except Exception as e:
+        if cursor:
+            mysql.connection.rollback()
+
+        print("ERROR AL REGISTRAR CONTACTO:", str(e), flush=True)
+
+        return jsonify({
+            "error": "No se pudo registrar el contacto."
+        }), 500
+
+    finally:
+        if cursor:
+            cursor.close()
+
+
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port)
