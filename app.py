@@ -3412,7 +3412,6 @@ def registrar_contacto_egresado(perfil_id):
         if cursor:
             cursor.close()
 
-
 @app.route("/api/administracion/sesiones-exalumnos", methods=["GET", "OPTIONS"])
 def listar_sesiones_y_exalumnos():
     if request.method == "OPTIONS":
@@ -3438,16 +3437,35 @@ def listar_sesiones_y_exalumnos():
                 u.nombre,
                 u.apellido,
                 u.email,
-                s.id AS sesion_id,
-                s.activa AS sesion_activa,
-                s.ultimo_acceso
+                MAX(s.id) AS sesion_id,
+                MAX(s.activa) AS sesion_activa,
+                MAX(s.ultimo_acceso) AS ultimo_acceso,
+                se.trabaja_actualmente,
+                se.estudia_actualmente,
+                se.fecha_ultima_respuesta
             FROM ex_alumno e
             LEFT JOIN perfil p ON p.idperfil = e.perfil_idperfil
             LEFT JOIN usuario u ON u.perfil_idperfil = p.idperfil
+            LEFT JOIN seguimiento_egresados se ON se.perfil_idperfil = p.idperfil
             LEFT JOIN sesiones_usuario s
               ON s.usuario_id = u.id
              AND s.activa = 1
              AND s.expira_en > UTC_TIMESTAMP()
+            GROUP BY
+                e.idex_alumno,
+                e.anio_egreso,
+                e.alumno_idAlumno,
+                e.modalidad_idmodalidad,
+                p.idperfil,
+                p.es_exalumno,
+                p.orientacion,
+                u.id,
+                u.nombre,
+                u.apellido,
+                u.email,
+                se.trabaja_actualmente,
+                se.estudia_actualmente,
+                se.fecha_ultima_respuesta
             ORDER BY e.idex_alumno ASC
         """)
         filas = cursor.fetchall()
@@ -3471,6 +3489,13 @@ def listar_sesiones_y_exalumnos():
                     f[13].strftime("%Y-%m-%d %H:%M:%S")
                     if hasattr(f[13], "strftime")
                     else (str(f[13]) if f[13] else None)
+                ),
+                "trabaja_actualmente": f[14],
+                "estudia_actualmente": f[15],
+                "fecha_ultima_respuesta": (
+                    f[16].strftime("%Y-%m-%d %H:%M:%S")
+                    if hasattr(f[16], "strftime")
+                    else (str(f[16]) if f[16] else None)
                 ),
             }
             for f in filas

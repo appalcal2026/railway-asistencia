@@ -1,7 +1,7 @@
 @URL = https://railway-asistencia-production.up.railway.app
-@token =15134193ac27441f8a7d132eb20d48ea
+@token = eyJ1c2VyX2lkIjo2LCJqdGkiOiIzZDNmNzdmNzBiNjk0YjI5YTM0NzdkZjQ1MTFmMjQ4YyJ9.axByKw.Abgb9am784OQIsrzVd0mJckF5fo
 ### ==========================================
-### 0. LOGIN, SESIONES Y EXALUMNOS
+### 0. LOGIN, SESIONES, PERFIL Y EXALUMNOS
 ### ==========================================
 
 ### Login Secretaría (copiá el "token" de la respuesta y pegalo en @token arriba)
@@ -17,19 +17,47 @@ Content-Type: application/json
 GET {{URL}}/perfil
 Authorization: Bearer {{token}}
 
-### Actualizar perfil / confirmar exalumno
+### Actualizar perfil / teléfono
 PUT {{URL}}/perfil
 Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
-  "telefono": "1122334405",
-  "es_exalumno": true,
-  "orientacion": "Técnica"
+  "telefono": "1122334405"
 }
 
-### Ver exalumnos unidos con sesión activa en MySQL
+### Ver exalumnos unificados con sesión activa y seguimiento en MySQL
 GET {{URL}}/api/administracion/sesiones-exalumnos
+Authorization: Bearer {{token}}
+
+### Listar egresados (administración)
+GET {{URL}}/api/administracion/egresados
+Authorization: Bearer {{token}}
+
+### Ver ficha de un egresado por perfil_id (cambiá 2 por el idperfil real)
+GET {{URL}}/api/administracion/egresados/2
+Authorization: Bearer {{token}}
+
+### Registrar contacto con egresado (cambiá 2 por el idperfil real)
+POST {{URL}}/api/administracion/egresados/2/contactos
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "informacion_obtenida": "Contactado por correo institucional",
+  "observaciones": "Confirmó datos de contacto"
+}
+
+### Listar exalumnos en Secretaría (materias pendientes)
+GET {{URL}}/api/secretaria/exalumnos
+Authorization: Bearer {{token}}
+
+### Ver materias y pendientes de un exalumno (cambiá usuario_id por el real)
+GET {{URL}}/api/secretaria/exalumnos/2/materias
+Authorization: Bearer {{token}}
+
+### Ver exalumnos inscriptos a mesas (Secretaría)
+GET {{URL}}/api/secretaria/inscriptos
 Authorization: Bearer {{token}}
 
 ### Cerrar sesión (marca activa = 0 en sesiones_usuario)
@@ -73,13 +101,17 @@ Content-Type: application/json
   "nombre_modalidad": "Programacion"
 }
 
-### Crear curso
-POST {{URL}}/curso
+### Traer cursos
+GET {{URL}}/traer_cursos
+
+### Crear preceptor
+POST {{URL}}/preceptor
 Content-Type: application/json
 
 {
-  "nombre_curso": "7B",
-  "modalidad_idmodalidad": 1
+  "nombre_usuario": "Santiago",
+  "email": "santi.pro@sagradoalcal.edu.ar",
+  "contraseña": "12378"
 }
 
 ### Crear alumno
@@ -92,15 +124,8 @@ Content-Type: application/json
   "Cursos_idCursos": 1
 }
 
-### Crear preceptor
-POST {{URL}}/preceptor
-Content-Type: application/json
-
-{
-  "nombre_usuario": "Santiago",
-  "email": "santi.pro@sagradoalcal.edu.ar",
-  "contraseña": "12378"
-}
+### Listar alumnos
+GET {{URL}}/api/alumnos
 
 ### Registrar nueva asistencia (requiere token)
 POST {{URL}}/nueva_asistencia
@@ -124,8 +149,8 @@ Content-Type: application/json
   "Alumno_idAlumno": 1
 }
 
-### Obtener historial de asistencias
-GET {{URL}}/traer_asistencias
+### Probar conexión DB
+GET {{URL}}/probar_conexion_db
 
 
 ### ==========================================
