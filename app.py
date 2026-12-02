@@ -9,7 +9,7 @@ from google.auth.transport import requests as google_requests
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 from groq import Groq
 
-from datetime import date
+from datetime import date, datetime, timedelta
 import os
 import uuid
 import mysql.connector
@@ -89,22 +89,68 @@ def servir_imagen_novedad(nombre_archivo):
 
 
 # ==========================================
-# SESIONES Y ROLES DE USUARIO
+# SESIONES Y ROLES DE USUARIO (PERSISTIDAS EN MYSQL)
 # ==========================================
 
 SECRET_KEY = os.environ.get("SECRET_KEY")
+DURACION_SESION_HORAS = 12
 
 
-def crear_token_sesion(user_id):
+def asegurar_tabla_sesiones():
+    cursor = None
+    try:
+        cursor = mysql.connection.cursor()
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS sesiones_usuario (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                usuario_id INT NOT NULL,
+                token_jti VARCHAR(64) NOT NULL UNIQUE,
+                activa TINYINT(1) NOT NULL DEFAULT 1,
+                creada_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                ultimo_acceso DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                expira_en DATETIME NOT NULL,
+                INDEX idx_sesion_usuario (usuario_id),
+                INDEX idx_sesion_activa (token_jti, activa)
+            )
+        """)
+        mysql.connection.commit()
+    except Exception as e:
+        print("AVISO TABLA sesiones_usuario:", str(e), flush=True)
+    finally:
+        if cursor:
+            cursor.close()
+
+
+def crear_y_guardar_sesion(user_id):
     if not SECRET_KEY:
         raise RuntimeError("Falta configurar SECRET_KEY en Railway.")
 
-    serializer = URLSafeTimedSerializer(SECRET_KEY)
+    asegurar_tabla_sesiones()
+    jti = uuid.uuid4().hex
+    ahora = datetime.utcnow()
+    expira = ahora + timedelta(hours=DURACION_SESION_HORAS)
 
+    cursor = None
+    try:
+        cursor = mysql.connection.cursor()
+        cursor.execute("""
+            INSERT INTO sesiones_usuario (usuario_id, token_jti, activa, creada_en, expira_en)
+            VALUES (%s, %s, 1, %s, %s)
+        """, (user_id, jti, ahora, expira))
+        mysql.connection.commit()
+    finally:
+        if cursor:
+            cursor.close()
+
+    serializer = URLSafeTimedSerializer(SECRET_KEY)
     return serializer.dumps(
-        {"user_id": user_id},
+        {"user_id": user_id, "jti": jti},
         salt="sesion-colegio"
     )
+
+
+def crear_token_sesion(user_id):
+    return crear_y_guardar_sesion(user_id)
 
 
 def obtener_usuario_del_token():
@@ -124,13 +170,78 @@ def obtener_usuario_del_token():
         datos = serializer.loads(
             token,
             salt="sesion-colegio",
-            max_age=43200  # 12 horas
+            max_age=DURACION_SESION_HORAS * 3600
         )
 
-        return datos.get("user_id")
+        user_id = datos.get("user_id")
+        jti = datos.get("jti")
+        if not user_id:
+            return None
+
+        asegurar_tabla_sesiones()
+        cursor = None
+        try:
+            cursor = mysql.connection.cursor()
+            if jti:
+                cursor.execute("""
+                    SELECT id
+                    FROM sesiones_usuario
+                    WHERE usuario_id = %s
+                      AND token_jti = %s
+                      AND activa = 1
+                      AND expira_en > UTC_TIMESTAMP()
+                    LIMIT 1
+                """, (user_id, jti))
+                if not cursor.fetchone():
+                    return None
+
+                cursor.execute("""
+                    UPDATE sesiones_usuario
+                    SET ultimo_acceso = UTC_TIMESTAMP()
+                    WHERE token_jti = %s
+                """, (jti,))
+                mysql.connection.commit()
+        finally:
+            if cursor:
+                cursor.close()
+
+        return user_id
 
     except (BadSignature, SignatureExpired):
         return None
+
+
+@app.route("/logout", methods=["POST", "OPTIONS"])
+def cerrar_sesion_bd():
+    if request.method == "OPTIONS":
+        return "", 200
+
+    encabezado = request.headers.get("Authorization", "")
+    token = encabezado.replace("Bearer ", "", 1).strip() if encabezado.startswith("Bearer ") else ""
+
+    if token and SECRET_KEY:
+        try:
+            serializer = URLSafeTimedSerializer(SECRET_KEY)
+            datos = serializer.loads(
+                token,
+                salt="sesion-colegio",
+                max_age=DURACION_SESION_HORAS * 3600
+            )
+            jti = datos.get("jti")
+            if jti:
+                asegurar_tabla_sesiones()
+                cursor = mysql.connection.cursor()
+                cursor.execute("""
+                    UPDATE sesiones_usuario
+                    SET activa = 0
+                    WHERE token_jti = %s
+                """, (jti,))
+                mysql.connection.commit()
+                cursor.close()
+        except Exception:
+            pass
+
+    return jsonify({"mensaje": "Sesión cerrada correctamente."}), 200
 
 
 def obtener_usuario_por_email(email):
@@ -158,14 +269,10 @@ def obtener_usuario_por_email(email):
     return usuario
 
 
-
 def validar_rol(rol):
     rol = str(rol or "").strip().lower()
 
     equivalencias = {
-        "administrador": "administrador",
-        "docente": "docente",
-        "preceptor": "preceptor",
         "exalumno": "ex_alumno",
         "ex-alumno": "ex_alumno",
         "ex_alumno": "ex_alumno",
@@ -174,9 +281,6 @@ def validar_rol(rol):
         "director": "conduccion",
         "coordinador": "conduccion",
         "conduccion": "conduccion",
-        "alumno": "alumno",
-        "tutor": "tutor",
-        "invitado": "invitado"
     }
 
     return equivalencias.get(rol, "")
@@ -257,13 +361,14 @@ def autorizar_personal_administrativo_bolsa():
 
 
 def preparar_respuesta_usuario(usuario):
+    token = crear_y_guardar_sesion(usuario[0])
     return {
         "id": usuario[0],
         "nombre": usuario[1],
         "apellido": usuario[2],
         "email": usuario[3],
         "rol": validar_rol(usuario[6]),
-        "token": crear_token_sesion(usuario[0])
+        "token": token
     }
 
 
@@ -398,21 +503,15 @@ def insertar_modalidad():
 @app.route("/nueva_asistencia", methods=["POST"])
 @cross_origin()
 def insertar_asistencia():
-
     cursor = None
-
     try:
-        # 1. Identificar al usuario mediante el token
         usuario_id = obtener_usuario_del_token()
-
         if not usuario_id:
             return jsonify({
                 "error": "Sesión inválida o vencida. Volvé a iniciar sesión."
             }), 401
 
-        # 2. Recibir los datos de la asistencia
         datos = request.get_json(force=True)
-
         fecha = datos.get("fecha")
         legajo_alumno = datos.get("id_alumno")
         tipo_asistencia = datos.get("opcionSeleccionada")
@@ -423,14 +522,11 @@ def insertar_asistencia():
             }), 400
 
         cursor = mysql.connection.cursor()
-
-        # 3. Buscar el alumno por su legajo
         sql0 = """
             SELECT idAlumno
             FROM alumno
             WHERE legajo = %s
         """
-
         cursor.execute(sql0, (legajo_alumno,))
         resultado = cursor.fetchone()
 
@@ -441,7 +537,6 @@ def insertar_asistencia():
 
         id_alumno = resultado[0]
 
-        # 4. Registrar asistencia incluyendo al usuario autenticado
         sql = """
             INSERT INTO asistencia (
                 fecha,
@@ -451,19 +546,8 @@ def insertar_asistencia():
             )
             VALUES (%s, %s, %s, %s)
         """
-
-        cursor.execute(
-            sql,
-            (fecha, id_alumno, tipo_asistencia, usuario_id)
-        )
-
+        cursor.execute(sql, (fecha, id_alumno, tipo_asistencia, usuario_id))
         mysql.connection.commit()
-
-        print(
-            f"Asistencia registrada. Alumno: {id_alumno}, "
-            f"Usuario: {usuario_id}, Fecha: {fecha}",
-            flush=True
-        )
 
         return jsonify({
             "resultado": "Asistencia registrada correctamente",
@@ -472,9 +556,7 @@ def insertar_asistencia():
 
     except Exception as e:
         mysql.connection.rollback()
-
         print("ERROR EN NUEVA ASISTENCIA:", str(e), flush=True)
-
         return jsonify({
             "error": f"Error en el registro de asistencia: {str(e)}"
         }), 500
@@ -902,20 +984,15 @@ def iniciar_sesion():
 
         datos_usuario = preparar_respuesta_usuario(usuario)
 
-        print("DIAGNOSTICO LOGIN MOVIL - ROL BD:", repr(usuario[6]), flush=True)
-        print("DIAGNOSTICO LOGIN MOVIL - ROL NORMALIZADO:", repr(datos_usuario["rol"]), flush=True)
-
         if datos_usuario["rol"] not in ROLES_PERMITIDOS_SISTEMA:
             return jsonify({
                 "error": "Tu cuenta no tiene un rol habilitado."
             }), 403
 
-        token_sesion = crear_token_sesion(datos_usuario["id"])
-
         return jsonify({
             "mensaje": "Inicio de sesión exitoso.",
             "usuario": datos_usuario,
-            "token": token_sesion
+            "token": datos_usuario["token"]
         }), 200
 
     except Exception as e:
@@ -1008,7 +1085,6 @@ def login_google():
         }), 500
 
 
-
 @app.route("/login/google/movil", methods=["POST", "OPTIONS"])
 def login_google_movil():
     if request.method == "OPTIONS":
@@ -1043,19 +1119,12 @@ def login_google_movil():
                 "error": "Google no pudo verificar tu correo."
             }), 403
 
-        # Excepción exclusiva para la cuenta Gmail de prueba.
-        EMAIL_PRECEPTOR_PRUEBA = "pruebapreceptor@gmail.com"
-
-        es_correo_institucional = google_email.endswith(DOMINIO_INSTITUCIONAL)
-        es_correo_prueba = google_email == EMAIL_PRECEPTOR_PRUEBA
-
-        if not es_correo_institucional and not es_correo_prueba:
+        if not google_email.endswith(DOMINIO_INSTITUCIONAL):
             return jsonify({
-                "error": "El correo no está autorizado para ingresar."
+                "error": "Debes utilizar un correo institucional (@sagradoalcal.edu.ar)."
             }), 403
 
         cursor = mysql.connection.cursor()
-
         sql = """
             SELECT
                 u.id,
@@ -1071,7 +1140,6 @@ def login_google_movil():
                OR LOWER(u.google_email) = LOWER(%s)
             LIMIT 1
         """
-
         cursor.execute(sql, (google_email, google_email))
         usuario = cursor.fetchone()
         cursor.close()
@@ -1082,19 +1150,9 @@ def login_google_movil():
             }), 403
 
         datos_usuario = preparar_respuesta_usuario(usuario)
-
-        # Habilitar Preceptor en el inicio de sesión móvil.
-        roles_permitidos_movil = set(ROLES_PERMITIDOS_SISTEMA) | {"preceptor"}
-
-        if datos_usuario["rol"] not in roles_permitidos_movil:
+        if datos_usuario["rol"] not in ROLES_PERMITIDOS_SISTEMA:
             return jsonify({
                 "error": "Tu rol no está habilitado para ingresar."
-            }), 403
-
-        # La cuenta Gmail de prueba debe tener rol Preceptor.
-        if es_correo_prueba and datos_usuario["rol"] != "preceptor":
-            return jsonify({
-                "error": "La cuenta de prueba debe tener el rol Preceptor."
             }), 403
 
         return jsonify({
@@ -1136,10 +1194,15 @@ def obtener_perfil():
                 p.idperfil,
                 p.es_exalumno,
                 p.orientacion,
-                r.nombre_rol
+                r.nombre_rol,
+                e.idex_alumno,
+                e.anio_egreso,
+                e.alumno_idAlumno,
+                e.modalidad_idmodalidad
             FROM usuario u
             LEFT JOIN perfil p ON p.idperfil = u.perfil_idperfil
             LEFT JOIN roles r ON r.idINT = u.rol_id
+            LEFT JOIN ex_alumno e ON e.perfil_idperfil = p.idperfil
             WHERE u.id = %s
             LIMIT 1
         """
@@ -1153,6 +1216,15 @@ def obtener_perfil():
         if rol_validado not in ROLES_PERMITIDOS_SISTEMA:
             return jsonify({"error": "Tu rol no tiene acceso al perfil."}), 403
 
+        ex_alumno_data = None
+        if usuario[9] is not None:
+            ex_alumno_data = {
+                "idex_alumno": usuario[9],
+                "anio_egreso": usuario[10],
+                "alumno_idAlumno": usuario[11],
+                "modalidad_idmodalidad": usuario[12],
+            }
+
         return jsonify({
             "usuario": {
                 "id": usuario[0],
@@ -1160,9 +1232,11 @@ def obtener_perfil():
                 "apellido": usuario[2],
                 "email": usuario[3],
                 "telefono": usuario[4] or "",
+                "perfil_id": usuario[5],
                 "rol": rol_validado,
                 "es_exalumno": bool(usuario[6]) if rol_validado == "ex_alumno" else False,
-                "orientacion": (usuario[7] or "") if rol_validado == "ex_alumno" else ""
+                "orientacion": (usuario[7] or "") if rol_validado == "ex_alumno" else "",
+                "ex_alumno": ex_alumno_data,
             }
         }), 200
 
@@ -1258,6 +1332,25 @@ def actualizar_perfil():
                     perfil_id
                 )
             )
+
+            if es_exalumno:
+                cursor.execute(
+                    """
+                    SELECT idex_alumno
+                    FROM ex_alumno
+                    WHERE perfil_idperfil = %s
+                    LIMIT 1
+                    """,
+                    (perfil_id,)
+                )
+                if not cursor.fetchone():
+                    cursor.execute(
+                        """
+                        INSERT INTO ex_alumno (perfil_idperfil)
+                        VALUES (%s)
+                        """,
+                        (perfil_id,)
+                    )
 
         mysql.connection.commit()
 
@@ -3329,186 +3422,106 @@ def registrar_contacto_egresado(perfil_id):
     finally:
         if cursor:
             cursor.close()
-@app.route("/api/llegadas-tarde-curso", methods=["POST", "OPTIONS"])
-@cross_origin()
-def registrar_llegada_tarde_curso():
 
+@app.route("/api/administracion/sesiones-exalumnos", methods=["GET", "OPTIONS"])
+def listar_sesiones_y_exalumnos():
     if request.method == "OPTIONS":
         return "", 200
 
-    usuario_id = obtener_usuario_del_token()
-
-    if not usuario_id:
-        return jsonify({
-            "error": "La sesión no es válida o venció."
-        }), 401
-
-    datos = request.get_json(silent=True) or {}
-    codigo_curso = str(datos.get("curso") or "").strip().upper()
-
-    if not codigo_curso.startswith("CURSO="):
-        return jsonify({
-            "error": "El QR no contiene un código de curso válido."
-        }), 400
-
-    nombre_curso = codigo_curso.replace("CURSO=", "", 1).strip()
+    _, _, error = autorizar_personal_administrativo()
+    if error:
+        return error
 
     cursor = None
-
     try:
         cursor = mysql.connection.cursor()
-
-        # Verificar que el usuario sea Preceptor
-        cursor.execute("""
-            SELECT LOWER(r.nombre_rol)
-            FROM usuario u
-            INNER JOIN roles r ON u.rol_id = r.idINT
-            WHERE u.id = %s
-            LIMIT 1
-        """, (usuario_id,))
-
-        resultado_rol = cursor.fetchone()
-
-        if not resultado_rol or resultado_rol[0] != "preceptor":
-            return jsonify({
-                "error": "Solo los preceptores pueden registrar llegadas tarde."
-            }), 403
-
-        # Buscar el curso identificado por el QR
-        cursor.execute("""
-            SELECT idCursos, nombre_curso
-            FROM cursos
-            WHERE UPPER(nombre_curso) = %s
-            LIMIT 1
-        """, (nombre_curso,))
-
-        curso = cursor.fetchone()
-
-        if not curso:
-            return jsonify({
-                "error": "No existe el curso indicado en el QR."
-            }), 404
-
-        curso_id = curso[0]
-
-        # Guardar el escaneo con fecha y hora del servidor
-        cursor.execute("""
-            INSERT INTO llegadas_tarde_curso
-                (curso_id, fecha_hora, usuario_id)
-            VALUES (%s, NOW(), %s)
-        """, (curso_id, usuario_id))
-
-        mysql.connection.commit()
-
-        return jsonify({
-            "mensaje": "Llegada tarde registrada correctamente.",
-            "curso": curso[1],
-            "usuario_id": usuario_id
-        }), 201
-
-    except Exception as e:
-        mysql.connection.rollback()
-
-        print("ERROR AL REGISTRAR LLEGADA TARDE:", str(e), flush=True)
-
-        return jsonify({
-            "error": "No se pudo registrar la llegada tarde."
-        }), 500
-
-    finally:
-        if cursor:
-            cursor.close()
-
-    
-
-@app.route("/api/llegadas-tarde-curso/listar", methods=["GET"])
-@cross_origin()
-def listar_llegadas_tarde_curso():
-
-    usuario_id = obtener_usuario_del_token()
-
-    if not usuario_id:
-        return jsonify({
-            "error": "La sesión no es válida o venció."
-        }), 401
-
-    cursor = None
-
-    try:
-        cursor = mysql.connection.cursor()
-
-        # Verificar que sea Preceptor
-        cursor.execute("""
-            SELECT LOWER(r.nombre_rol)
-            FROM usuario u
-            INNER JOIN roles r ON u.rol_id = r.idINT
-            WHERE u.id = %s
-            LIMIT 1
-        """, (usuario_id,))
-
-        rol = cursor.fetchone()
-
-        if not rol or rol[0] != "preceptor":
-            return jsonify({
-                "error": "No tenés permiso para consultar estos registros."
-            }), 403
-
-        # Consultar llegadas tarde individuales
         cursor.execute("""
             SELECT
-                a.idasistencia,
-                al.nombre,
-                al.apellido,
-                c.nombre_curso,
-                a.fecha,
+                e.idex_alumno,
+                e.anio_egreso,
+                e.alumno_idAlumno,
+                e.modalidad_idmodalidad,
+                p.idperfil,
+                p.es_exalumno,
+                p.orientacion,
+                u.id AS usuario_id,
                 u.nombre,
-                u.apellido
-            FROM asistencia a
-            INNER JOIN alumno al
-                ON a.Alumno_idAlumno = al.idAlumno
-            LEFT JOIN cursos c
-                ON al.Cursos_idCursos = c.idCursos
-            LEFT JOIN usuario u
-                ON a.usuario_id = u.id
-            WHERE a.tipo_asistencia_idtipo_asistencia = 6
-            ORDER BY a.fecha DESC
+                u.apellido,
+                u.email,
+                MAX(s.id) AS sesion_id,
+                MAX(s.activa) AS sesion_activa,
+                MAX(s.ultimo_acceso) AS ultimo_acceso,
+                se.trabaja_actualmente,
+                se.estudia_actualmente,
+                se.fecha_ultima_respuesta
+            FROM ex_alumno e
+            LEFT JOIN perfil p ON p.idperfil = e.perfil_idperfil
+            LEFT JOIN usuario u ON u.perfil_idperfil = p.idperfil
+            LEFT JOIN seguimiento_egresados se ON se.perfil_idperfil = p.idperfil
+            LEFT JOIN sesiones_usuario s
+              ON s.usuario_id = u.id
+             AND s.activa = 1
+             AND s.expira_en > UTC_TIMESTAMP()
+            GROUP BY
+                e.idex_alumno,
+                e.anio_egreso,
+                e.alumno_idAlumno,
+                e.modalidad_idmodalidad,
+                p.idperfil,
+                p.es_exalumno,
+                p.orientacion,
+                u.id,
+                u.nombre,
+                u.apellido,
+                u.email,
+                se.trabaja_actualmente,
+                se.estudia_actualmente,
+                se.fecha_ultima_respuesta
+            ORDER BY e.idex_alumno ASC
         """)
+        filas = cursor.fetchall()
 
-        registros = cursor.fetchall()
+        registros = [
+            {
+                "idex_alumno": f[0],
+                "anio_egreso": f[1],
+                "alumno_idAlumno": f[2],
+                "modalidad_idmodalidad": f[3],
+                "idperfil": f[4],
+                "es_exalumno": bool(f[5]) if f[5] is not None else False,
+                "orientacion": f[6] or "",
+                "usuario_id": f[7],
+                "nombre": f[8] or "",
+                "apellido": f[9] or "",
+                "email": f[10] or "",
+                "sesion_id": f[11],
+                "sesion_activa": bool(f[12]) if f[12] is not None else False,
+                "ultimo_acceso": (
+                    f[13].strftime("%Y-%m-%d %H:%M:%S")
+                    if hasattr(f[13], "strftime")
+                    else (str(f[13]) if f[13] else None)
+                ),
+                "trabaja_actualmente": f[14],
+                "estudia_actualmente": f[15],
+                "fecha_ultima_respuesta": (
+                    f[16].strftime("%Y-%m-%d %H:%M:%S")
+                    if hasattr(f[16], "strftime")
+                    else (str(f[16]) if f[16] else None)
+                ),
+            }
+            for f in filas
+        ]
 
-        resultado = []
-
-        for registro in registros:
-            resultado.append({
-                "id": registro[0],
-                "alumno": (
-                    f"{registro[1] or ''} {registro[2] or ''}"
-                ).strip(),
-                "curso": registro[3] or "Sin curso",
-                "fecha_hora": str(registro[4]),
-                "preceptor": (
-                    f"{registro[5] or ''} {registro[6] or ''}"
-                ).strip() or "No disponible"
-            })
-
-        return jsonify({
-            "registros": resultado
-        }), 200
+        return jsonify({"registros": registros, "total": len(registros)}), 200
 
     except Exception as e:
-        print(
-            "ERROR AL LISTAR LLEGADAS TARDE:",
-            str(e),
-            flush=True
-        )
-
-        return jsonify({
-            "error": "No se pudieron consultar las llegadas tarde."
-        }), 500
+        print("ERROR LISTANDO SESIONES Y EXALUMNOS:", str(e), flush=True)
+        return jsonify({"error": "No se pudieron consultar las sesiones y exalumnos."}), 500
 
     finally:
         if cursor:
             cursor.close()
+
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
