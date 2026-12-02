@@ -40,17 +40,20 @@ CORS(
     app,
     resources={r"/*": {"origins": "*"}},
     allow_headers=["Content-Type", "Authorization"],
-    methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"]
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 )
 
 
 DOMINIO_INSTITUCIONAL = "@sagradoalcal.edu.ar"
+ROLES_PERMITIDOS_SISTEMA = ("ex_alumno", "secretaria", "conduccion")
+ROLES_ADMIN = ("secretaria", "conduccion")
 
 # ============================================================
-# CONFIGURACIÓN DE SUBIDA DE IMÁGENES (OPCIÓN 1 - UPLOADS)
+# CONFIGURACIÓN DE SUBIDA DE IMÁGENES Y ARCHIVOS (UPLOADS)
 # ============================================================
 UPLOAD_FOLDER = os.environ.get("UPLOAD_FOLDER", "uploads")
 EXTENSIONES_PERMITIDAS = {"png", "jpg", "jpeg", "gif", "webp"}
+EXTENSIONES_CV_PERMITIDAS = {"pdf"}
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
 
@@ -61,6 +64,13 @@ def extension_permitida(nombre_archivo):
     )
 
 
+def construir_url_archivo(nombre_archivo):
+    base_url = request.host_url.rstrip("/")
+    if base_url.startswith("http://") and "railway.app" in base_url:
+        base_url = "https://" + base_url[len("http://"):]
+    return f"{base_url}/uploads/{nombre_archivo}"
+
+
 @app.route("/uploads/<path:nombre_archivo>", methods=["GET"])
 def servir_imagen_novedad(nombre_archivo):
     nombre_seguro = secure_filename(nombre_archivo)
@@ -68,7 +78,7 @@ def servir_imagen_novedad(nombre_archivo):
 
 
 # ==========================================
-# SESIONES DE USUARIO
+# SESIONES Y ROLES DE USUARIO
 # ==========================================
 
 SECRET_KEY = os.environ.get("SECRET_KEY")
@@ -136,14 +146,11 @@ def obtener_usuario_por_email(email):
 
     return usuario
 
+
 def validar_rol(rol):
     rol = str(rol or "").strip().lower()
 
     equivalencias = {
-        "administrador": "administrador",
-        "docente": "docente",
-        "preceptor": "preceptor",
-        "alumno": "alumno",
         "exalumno": "ex_alumno",
         "ex-alumno": "ex_alumno",
         "ex_alumno": "ex_alumno",
@@ -156,19 +163,16 @@ def validar_rol(rol):
 
     return equivalencias.get(rol, "")
 
-def autorizar_seguimiento_egresados():
-    user_id = obtener_usuario_del_token()
 
+def obtener_rol_usuario_actual(user_id):
     if not user_id:
-        return None, None, (jsonify({
+        return None, (jsonify({
             "error": "La sesión no es válida o venció."
         }), 401)
 
     cursor = None
-
     try:
         cursor = mysql.connection.cursor()
-
         cursor.execute("""
             SELECT r.nombre_rol
             FROM usuario u
@@ -176,33 +180,62 @@ def autorizar_seguimiento_egresados():
             WHERE u.id = %s
             LIMIT 1
         """, (user_id,))
-
         resultado = cursor.fetchone()
 
         if not resultado:
-            return None, None, (jsonify({
+            return None, (jsonify({
                 "error": "No se encontró el usuario."
             }), 401)
 
         rol = validar_rol(resultado[0])
-
-        if rol not in ("administrador", "secretaria"):
-            return None, None, (jsonify({
-                "error": "No tenés permiso para acceder al seguimiento de egresados."
+        if rol not in ROLES_PERMITIDOS_SISTEMA:
+            return None, (jsonify({
+                "error": "Tu rol no tiene acceso a esta plataforma."
             }), 403)
 
-        return user_id, rol, None
+        return rol, None
 
     except Exception as e:
-        print("ERROR AL AUTORIZAR SEGUIMIENTO DE EGRESADOS:", str(e), flush=True)
-
-        return None, None, (jsonify({
+        print("ERROR AL VALIDAR ROL DE USUARIO:", str(e), flush=True)
+        return None, (jsonify({
             "error": "No se pudo validar el permiso de acceso."
         }), 500)
 
     finally:
         if cursor:
             cursor.close()
+
+
+def autorizar_seguimiento_egresados():
+    user_id = obtener_usuario_del_token()
+    rol, error = obtener_rol_usuario_actual(user_id)
+    if error:
+        return None, None, error
+
+    if rol not in ROLES_ADMIN:
+        return None, None, (jsonify({
+            "error": "No tenés permiso para acceder al seguimiento de egresados."
+        }), 403)
+
+    return user_id, rol, None
+
+
+def autorizar_personal_administrativo():
+    user_id = obtener_usuario_del_token()
+    rol, error = obtener_rol_usuario_actual(user_id)
+    if error:
+        return None, None, error
+
+    if rol not in ROLES_ADMIN:
+        return None, None, (jsonify({
+            "error": "No tenés permiso para realizar esta operación."
+        }), 403)
+
+    return user_id, rol, None
+
+
+def autorizar_personal_administrativo_bolsa():
+    return autorizar_personal_administrativo()
 
 
 def preparar_respuesta_usuario(usuario):
@@ -263,9 +296,10 @@ def registrar_usuario_institucional_automatico(email, nombre_google="", apellido
 
     return obtener_usuario_por_email(email)
 
-#####################################################################################
 
-#PROYECTO
+# =====================================================================
+# SECCIÓN: ASISTENCIA / CURSOS / ALUMNOS / NOTIFICACIONES / CONEXIÓN DB
+# =====================================================================
 
 @app.route("/nuevo_usuario", methods=["POST"])
 @cross_origin()
@@ -275,87 +309,55 @@ def insertar_usuario():
     provincia = request.json["provincia"]
 
     cursor = mysql.connection.cursor()
-
     sql = "INSERT INTO Usuarios(nombre, apellido, provincia) values(%s, %s, %s);"
     cursor.execute(sql, (nombre, apellido, provincia))
-
     mysql.connection.commit()
-
     cursor.close()
-    response = make_response()
 
-    response = jsonify({"resultado":"Agregado nuevo usuario"})
-    return response
+    return jsonify({"resultado": "Agregado nuevo usuario"})
 
 
 @app.route("/traer_usuarios", methods=["GET"])
 @cross_origin()
 def listar_jugadores():
     sql = "SELECT idUsuarios, nombre, apellido, provincia FROM Usuarios"
-
     cursor = mysql.connection.cursor()
     cursor.execute(sql)
-
     resultado = cursor.fetchall()
-
     cursor.close()
-    response = make_response()
 
     if resultado is None:
-        response = jsonify({"mensaje":None})
-        return response
-    else:
-        usuarios = []
+        return jsonify({"mensaje": None})
 
-        for i in resultado:
-            p = {"id":i[0], "nombre":i[1], "apellido":i[2], "provincia":i[3]}
-            usuarios.append(p)
-
-        return jsonify(usuarios)
+    usuarios = [
+        {"id": i[0], "nombre": i[1], "apellido": i[2], "provincia": i[3]}
+        for i in resultado
+    ]
+    return jsonify(usuarios)
 
 
-@cross_origin
 @app.route("/eliminar_usuario/<id>", methods=["DELETE"])
+@cross_origin()
 def eliminar_usuario(id):
-
     sql = "DELETE FROM Usuarios WHERE idUsuarios=%s"
-
     cursor = mysql.connection.cursor()
     cursor.execute(sql, (id,))
-
     mysql.connection.commit()
-
     cursor.close()
-    response = make_response()
-
-    response = jsonify({"resultado":"Usuario eliminado"})
-    return response
+    return jsonify({"resultado": "Usuario eliminado"})
 
 
-@cross_origin
 @app.route("/actualizar_usuario/<id>", methods=["PUT"])
+@cross_origin()
 def actualizar_usuario(id):
     nombre = request.json["nom"]
-
     sql = "UPDATE Usuarios SET nombre=%s WHERE idUsuarios=%s"
-
     cursor = mysql.connection.cursor()
     cursor.execute(sql, (nombre, id))
     mysql.connection.commit()
-
     cursor.close()
-    response = make_response()
+    return jsonify({"resultado": "Usuario no activo"})
 
-    response = jsonify({"resultado":"Usuario no activo"})
-    return response
-
-
-#########################################################################
-
-# Proyecto
-
-# ================================
-# SECCIÓN: REGISTRO DE ASISTENCIA
 
 @app.route("/modalidad", methods=["POST"])
 @cross_origin()
@@ -378,21 +380,15 @@ def insertar_modalidad():
 @app.route("/nueva_asistencia", methods=["POST"])
 @cross_origin()
 def insertar_asistencia():
-
     cursor = None
-
     try:
-        # 1. Identificar al usuario mediante el token
         usuario_id = obtener_usuario_del_token()
-
         if not usuario_id:
             return jsonify({
                 "error": "Sesión inválida o vencida. Volvé a iniciar sesión."
             }), 401
 
-        # 2. Recibir los datos de la asistencia
         datos = request.get_json(force=True)
-
         fecha = datos.get("fecha")
         legajo_alumno = datos.get("id_alumno")
         tipo_asistencia = datos.get("opcionSeleccionada")
@@ -403,14 +399,11 @@ def insertar_asistencia():
             }), 400
 
         cursor = mysql.connection.cursor()
-
-        # 3. Buscar el alumno por su legajo
         sql0 = """
             SELECT idAlumno
             FROM alumno
             WHERE legajo = %s
         """
-
         cursor.execute(sql0, (legajo_alumno,))
         resultado = cursor.fetchone()
 
@@ -421,7 +414,6 @@ def insertar_asistencia():
 
         id_alumno = resultado[0]
 
-        # 4. Registrar asistencia incluyendo al usuario autenticado
         sql = """
             INSERT INTO asistencia (
                 fecha,
@@ -431,19 +423,8 @@ def insertar_asistencia():
             )
             VALUES (%s, %s, %s, %s)
         """
-
-        cursor.execute(
-            sql,
-            (fecha, id_alumno, tipo_asistencia, usuario_id)
-        )
-
+        cursor.execute(sql, (fecha, id_alumno, tipo_asistencia, usuario_id))
         mysql.connection.commit()
-
-        print(
-            f"Asistencia registrada. Alumno: {id_alumno}, "
-            f"Usuario: {usuario_id}, Fecha: {fecha}",
-            flush=True
-        )
 
         return jsonify({
             "resultado": "Asistencia registrada correctamente",
@@ -452,9 +433,7 @@ def insertar_asistencia():
 
     except Exception as e:
         mysql.connection.rollback()
-
         print("ERROR EN NUEVA ASISTENCIA:", str(e), flush=True)
-
         return jsonify({
             "error": f"Error en el registro de asistencia: {str(e)}"
         }), 500
@@ -472,7 +451,7 @@ def estadisticas_alumno(id_alumno):
         sql = """
             SELECT a.tipo_asistencia_idtipo_asistencia, t.*
             FROM asistencia a
-            LEFT JOIN tipo_asistencia t 
+            LEFT JOIN tipo_asistencia t
                 ON a.tipo_asistencia_idtipo_asistencia = t.idtipo_asistencia
             WHERE a.Alumno_idAlumno = %s
         """
@@ -641,14 +620,10 @@ def listar_alumnos():
         if not resultado:
             return jsonify([]), 200
 
-        alumnos = []
-        for row in resultado:
-            alumnos.append({
-                "id": row[0],
-                "nombre": row[1],
-                "apellido": row[2]
-            })
-
+        alumnos = [
+            {"id": row[0], "nombre": row[1], "apellido": row[2]}
+            for row in resultado
+        ]
         return jsonify(alumnos), 200
 
     except Exception as e:
@@ -658,7 +633,6 @@ def listar_alumnos():
 @app.route('/nueva_notificacion', methods=['POST'])
 def nueva_notificacion():
     data = request.get_json()
-
     titulo = data.get('titulo')
     mensaje = data.get('mensaje')
     fecha = data.get('fecha')
@@ -700,7 +674,6 @@ def probar_conexion_db():
 
     except Exception as e:
         print("ERROR DE CONEXION MYSQL:", str(e), flush=True)
-
         return jsonify({
             "conexion": "fallida",
             "mensaje": "No se pudo conectar con la base de datos"
@@ -708,7 +681,7 @@ def probar_conexion_db():
 
 
 # ============================================================
-# NOVEDADES - SECRETARIA (SUBIDA A UPLOADS + URL EN MYSQL)
+# NOVEDADES - SECRETARIA Y CONDUCCION
 # ============================================================
 @app.route("/api/novedades", methods=["GET", "POST", "OPTIONS"])
 def gestionar_novedades():
@@ -738,6 +711,10 @@ def gestionar_novedades():
             ]
             return jsonify({"novedades": novedades}), 200
 
+        _, _, error_auth = autorizar_personal_administrativo()
+        if error_auth:
+            return error_auth
+
         if request.content_type and "multipart/form-data" in request.content_type:
             titulo = str(request.form.get("titulo") or "").strip()
             descripcion = str(request.form.get("descripcion") or "").strip()
@@ -766,11 +743,7 @@ def gestionar_novedades():
             os.makedirs(UPLOAD_FOLDER, exist_ok=True)
             ruta_completa = os.path.join(UPLOAD_FOLDER, nombre_archivo)
             archivo.save(ruta_completa)
-
-            base_url = request.host_url.rstrip("/")
-            if base_url.startswith("http://") and "railway.app" in base_url:
-                base_url = "https://" + base_url[len("http://"):]
-            url_imagen = f"{base_url}/uploads/{nombre_archivo}"
+            url_imagen = construir_url_archivo(nombre_archivo)
         elif imagen_texto.startswith(("https://", "http://")):
             url_imagen = imagen_texto
 
@@ -810,6 +783,10 @@ def eliminar_novedad(novedad_id):
     if request.method == "OPTIONS":
         return "", 200
 
+    _, _, error_auth = autorizar_personal_administrativo()
+    if error_auth:
+        return error_auth
+
     cursor = None
     try:
         cursor = mysql.connection.cursor()
@@ -832,15 +809,17 @@ def eliminar_novedad(novedad_id):
             cursor.close()
 
 
+# ==========================================
+# LOGIN (CORREO/CONTRASEÑA Y GOOGLE)
+# ==========================================
+
 @app.route("/login", methods=["POST", "OPTIONS"])
 def iniciar_sesion():
-
     if request.method == "OPTIONS":
         return "", 200
 
     try:
         datos = request.get_json(silent=True) or {}
-
         email = datos.get("email", "").strip().lower()
         password = datos.get("password", "")
 
@@ -873,9 +852,7 @@ def iniciar_sesion():
             contrasena_valida = False
 
         if not contrasena_valida:
-            contrasena_valida = (
-                contrasena_guardada == password
-            )
+            contrasena_valida = (contrasena_guardada == password)
 
         if not contrasena_valida:
             return jsonify({
@@ -884,7 +861,7 @@ def iniciar_sesion():
 
         datos_usuario = preparar_respuesta_usuario(usuario)
 
-        if not datos_usuario["rol"]:
+        if datos_usuario["rol"] not in ROLES_PERMITIDOS_SISTEMA:
             return jsonify({
                 "error": "Tu cuenta no tiene un rol habilitado."
             }), 403
@@ -899,7 +876,6 @@ def iniciar_sesion():
 
     except Exception as e:
         print("ERROR LOGIN:", str(e), flush=True)
-
         return jsonify({
             "error": "Error interno al iniciar sesión."
         }), 500
@@ -907,13 +883,11 @@ def iniciar_sesion():
 
 @app.route("/login/google", methods=["POST", "OPTIONS"])
 def login_google():
-
     if request.method == "OPTIONS":
         return "", 200
 
     try:
         datos = request.get_json(silent=True) or {}
-
         credential = datos.get("credential")
 
         if not credential:
@@ -922,7 +896,6 @@ def login_google():
             }), 400
 
         GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID")
-
         if not GOOGLE_CLIENT_ID:
             return jsonify({
                 "error": "Falta configurar GOOGLE_CLIENT_ID en Railway."
@@ -948,7 +921,6 @@ def login_google():
             }), 403
 
         cursor = mysql.connection.cursor()
-
         sql = """
             SELECT
                 u.id,
@@ -964,7 +936,6 @@ def login_google():
                OR LOWER(u.email) = LOWER(%s)
             LIMIT 1
         """
-
         cursor.execute(sql, (google_email, google_email))
         usuario = cursor.fetchone()
         cursor.close()
@@ -974,7 +945,17 @@ def login_google():
                 "error": "No tenés una cuenta registrada en el sistema. Comunicate con Secretaría."
             }), 403
 
-        return preparar_respuesta_usuario(usuario)
+        datos_usuario = preparar_respuesta_usuario(usuario)
+        if datos_usuario["rol"] not in ROLES_PERMITIDOS_SISTEMA:
+            return jsonify({
+                "error": "Tu rol no está habilitado para ingresar."
+            }), 403
+
+        return jsonify({
+            "mensaje": "Inicio de sesión con Google exitoso.",
+            "usuario": datos_usuario,
+            "token": datos_usuario["token"]
+        }), 200
 
     except Exception as e:
         print("ERROR EN LOGIN GOOGLE:", str(e), flush=True)
@@ -985,7 +966,6 @@ def login_google():
 
 @app.route("/login/google/movil", methods=["POST", "OPTIONS"])
 def login_google_movil():
-
     if request.method == "OPTIONS":
         return "", 200
 
@@ -999,7 +979,6 @@ def login_google_movil():
             }), 400
 
         GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID")
-
         if not GOOGLE_CLIENT_ID:
             return jsonify({
                 "error": "Falta configurar GOOGLE_CLIENT_ID en Railway."
@@ -1011,13 +990,8 @@ def login_google_movil():
             GOOGLE_CLIENT_ID
         )
 
-        google_email = informacion_google.get(
-            "email", ""
-        ).strip().lower()
-
-        email_verificado = informacion_google.get(
-            "email_verified", False
-        )
+        google_email = informacion_google.get("email", "").strip().lower()
+        email_verificado = informacion_google.get("email_verified", False)
 
         if not email_verificado:
             return jsonify({
@@ -1030,7 +1004,6 @@ def login_google_movil():
             }), 403
 
         cursor = mysql.connection.cursor()
-
         sql = """
             SELECT
                 u.id,
@@ -1046,7 +1019,6 @@ def login_google_movil():
                OR LOWER(u.google_email) = LOWER(%s)
             LIMIT 1
         """
-
         cursor.execute(sql, (google_email, google_email))
         usuario = cursor.fetchone()
         cursor.close()
@@ -1056,36 +1028,41 @@ def login_google_movil():
                 "error": "No tenés una cuenta registrada en el sistema. Comunicate con Secretaría."
             }), 403
 
-        return preparar_respuesta_usuario(usuario)
+        datos_usuario = preparar_respuesta_usuario(usuario)
+        if datos_usuario["rol"] not in ROLES_PERMITIDOS_SISTEMA:
+            return jsonify({
+                "error": "Tu rol no está habilitado para ingresar."
+            }), 403
+
+        return jsonify({
+            "mensaje": "Inicio de sesión en la aplicación móvil exitoso.",
+            "usuario": datos_usuario,
+            "token": datos_usuario["token"]
+        }), 200
 
     except Exception as e:
         print("ERROR EN LOGIN GOOGLE MOVIL:", str(e), flush=True)
-
         return jsonify({
             "error": "Ocurrió un error al iniciar sesión en la aplicación móvil."
         }), 500
 
 
 # ==========================================
-# PERFIL DEL EXALUMNO
+# PERFIL DE USUARIO (EXALUMNO, SECRETARIA, CONDUCCION)
 # ==========================================
 
 @app.route("/perfil", methods=["GET", "OPTIONS"])
 def obtener_perfil():
-
     if request.method == "OPTIONS":
         return "", 200
 
     user_id = obtener_usuario_del_token()
-
     if not user_id:
         return jsonify({"error": "La sesión no es válida o venció."}), 401
 
     cursor = None
-
     try:
         cursor = mysql.connection.cursor()
-
         sql = """
             SELECT
                 u.id,
@@ -1103,20 +1080,15 @@ def obtener_perfil():
             WHERE u.id = %s
             LIMIT 1
         """
-
         cursor.execute(sql, (user_id,))
         usuario = cursor.fetchone()
 
         if not usuario:
             return jsonify({"error": "No se encontró el usuario."}), 404
 
-        if validar_rol(usuario[8]) != "ex_alumno":
-            return jsonify({"error": "Esta sección es exclusiva para exalumnos."}), 403
-
-        if usuario[5] is None:
-            return jsonify({
-                "error": "El usuario todavía no tiene un perfil asociado."
-            }), 409
+        rol_validado = validar_rol(usuario[8])
+        if rol_validado not in ROLES_PERMITIDOS_SISTEMA:
+            return jsonify({"error": "Tu rol no tiene acceso al perfil."}), 403
 
         return jsonify({
             "usuario": {
@@ -1125,8 +1097,9 @@ def obtener_perfil():
                 "apellido": usuario[2],
                 "email": usuario[3],
                 "telefono": usuario[4] or "",
-                "es_exalumno": bool(usuario[6]),
-                "orientacion": usuario[7] or ""
+                "rol": rol_validado,
+                "es_exalumno": bool(usuario[6]) if rol_validado == "ex_alumno" else False,
+                "orientacion": (usuario[7] or "") if rol_validado == "ex_alumno" else ""
             }
         }), 200
 
@@ -1141,44 +1114,24 @@ def obtener_perfil():
 
 @app.route("/perfil", methods=["PUT", "OPTIONS"])
 def actualizar_perfil():
-
     if request.method == "OPTIONS":
         return "", 200
 
     user_id = obtener_usuario_del_token()
-
     if not user_id:
         return jsonify({"error": "La sesión no es válida o venció."}), 401
 
     datos = request.get_json(silent=True) or {}
-
     telefono = str(datos.get("telefono") or "").strip()
-    es_exalumno = datos.get("es_exalumno")
-    orientacion = datos.get("orientacion")
 
     if len(telefono) > 20:
         return jsonify({
             "error": "El teléfono no puede superar los 20 caracteres."
         }), 400
 
-    if not isinstance(es_exalumno, bool):
-        return jsonify({
-            "error": "Tenés que confirmar si sos exalumno."
-        }), 400
-
-    if es_exalumno:
-        if orientacion not in ["Técnica", "Economía"]:
-            return jsonify({
-                "error": "Seleccioná Técnica o Economía como orientación."
-            }), 400
-    else:
-        orientacion = None
-
     cursor = None
-
     try:
         cursor = mysql.connection.cursor()
-
         sql_usuario = """
             SELECT
                 u.perfil_idperfil,
@@ -1188,7 +1141,6 @@ def actualizar_perfil():
             WHERE u.id = %s
             LIMIT 1
         """
-
         cursor.execute(sql_usuario, (user_id,))
         resultado = cursor.fetchone()
 
@@ -1198,15 +1150,27 @@ def actualizar_perfil():
         perfil_id = resultado[0]
         rol = validar_rol(resultado[1])
 
-        if rol != "ex_alumno":
+        if rol not in ROLES_PERMITIDOS_SISTEMA:
             return jsonify({
                 "error": "No tenés permiso para modificar este perfil."
             }), 403
 
-        if perfil_id is None:
-            return jsonify({
-                "error": "El usuario no tiene un perfil asociado."
-            }), 409
+        es_exalumno = None
+        orientacion = None
+        if rol == "ex_alumno":
+            es_exalumno = datos.get("es_exalumno")
+            orientacion = datos.get("orientacion")
+            if not isinstance(es_exalumno, bool):
+                return jsonify({
+                    "error": "Tenés que confirmar si sos exalumno."
+                }), 400
+            if es_exalumno:
+                if orientacion not in ["Técnica", "Economía"]:
+                    return jsonify({
+                        "error": "Seleccioná Técnica o Economía como orientación."
+                    }), 400
+            else:
+                orientacion = None
 
         cursor.execute(
             """
@@ -1217,19 +1181,20 @@ def actualizar_perfil():
             (telefono or None, user_id)
         )
 
-        cursor.execute(
-            """
-            UPDATE perfil
-            SET es_exalumno = %s,
-                orientacion = %s
-            WHERE idperfil = %s
-            """,
-            (
-                1 if es_exalumno else 0,
-                orientacion,
-                perfil_id
+        if rol == "ex_alumno" and perfil_id is not None:
+            cursor.execute(
+                """
+                UPDATE perfil
+                SET es_exalumno = %s,
+                    orientacion = %s
+                WHERE idperfil = %s
+                """,
+                (
+                    1 if es_exalumno else 0,
+                    orientacion,
+                    perfil_id
+                )
             )
-        )
 
         mysql.connection.commit()
 
@@ -1240,7 +1205,6 @@ def actualizar_perfil():
     except Exception as e:
         mysql.connection.rollback()
         print("ERROR AL ACTUALIZAR PERFIL:", str(e), flush=True)
-
         return jsonify({
             "error": "No se pudo guardar el perfil."
         }), 500
@@ -1249,62 +1213,10 @@ def actualizar_perfil():
         if cursor:
             cursor.close()
 
+
 # ============================================================
 # CARGA DE MATERIAS PENDIENTES - SECRETARIA Y CONDUCCION
 # ============================================================
-
-def autorizar_personal_administrativo():
-    user_id = obtener_usuario_del_token()
-
-    if not user_id:
-        return None, None, (
-            jsonify({"error": "La sesión no es válida o venció."}),
-            401
-        )
-
-    cursor = None
-
-    try:
-        cursor = mysql.connection.cursor()
-
-        cursor.execute("""
-            SELECT r.nombre_rol
-            FROM usuario u
-            LEFT JOIN roles r ON r.idINT = u.rol_id
-            WHERE u.id = %s
-            LIMIT 1
-        """, (user_id,))
-
-        resultado = cursor.fetchone()
-
-        if not resultado:
-            return None, None, (
-                jsonify({"error": "No se encontró el usuario."}),
-                401
-            )
-
-        rol = validar_rol(resultado[0])
-
-        if rol not in ("secretaria", "conduccion"):
-            return None, None, (
-                jsonify({"error": "No tenés permiso para realizar esta operación."}),
-                403
-            )
-
-        return user_id, rol, None
-
-    except Exception as e:
-        print("ERROR AL VALIDAR PERSONAL:", str(e), flush=True)
-
-        return None, None, (
-            jsonify({"error": "No se pudo validar el permiso de acceso."}),
-            500
-        )
-
-    finally:
-        if cursor:
-            cursor.close()
-
 
 def obtener_datos_exalumno(cursor, usuario_id):
     cursor.execute("""
@@ -1330,29 +1242,21 @@ def obtener_datos_exalumno(cursor, usuario_id):
           AND p.orientacion IN ('Técnica', 'Economía')
         LIMIT 1
     """, (usuario_id,))
-
     return cursor.fetchone()
 
 
-@app.route(
-    "/api/secretaria/exalumnos",
-    methods=["GET", "OPTIONS"]
-)
+@app.route("/api/secretaria/exalumnos", methods=["GET", "OPTIONS"])
 def listar_exalumnos_secretaria():
-
     if request.method == "OPTIONS":
         return "", 200
 
-    user_id, rol, error = autorizar_personal_administrativo()
-
+    _, _, error = autorizar_personal_administrativo()
     if error:
         return error
 
     cursor = None
-
     try:
         cursor = mysql.connection.cursor()
-
         cursor.execute("""
             SELECT
                 u.id AS usuario_id,
@@ -1386,13 +1290,10 @@ def listar_exalumnos_secretaria():
                 p.orientacion
             ORDER BY u.apellido, u.nombre
         """)
-
         filas = cursor.fetchall()
 
-        exalumnos = []
-
-        for fila in filas:
-            exalumnos.append({
+        exalumnos = [
+            {
                 "usuario_id": fila[0],
                 "nombre": fila[1],
                 "apellido": fila[2],
@@ -1401,13 +1302,14 @@ def listar_exalumnos_secretaria():
                 "alumno_idAlumno": fila[5],
                 "orientacion": fila[6],
                 "cantidad_materias": fila[7]
-            })
+            }
+            for fila in filas
+        ]
 
         return jsonify({"exalumnos": exalumnos}), 200
 
     except Exception as e:
         print("ERROR LISTANDO EXALUMNOS:", str(e), flush=True)
-
         return jsonify({
             "error": "No se pudieron consultar los exalumnos."
         }), 500
@@ -1417,25 +1319,18 @@ def listar_exalumnos_secretaria():
             cursor.close()
 
 
-@app.route(
-    "/api/secretaria/exalumnos/<int:usuario_id>/materias",
-    methods=["GET", "OPTIONS"]
-)
+@app.route("/api/secretaria/exalumnos/<int:usuario_id>/materias", methods=["GET", "OPTIONS"])
 def obtener_materias_exalumno(usuario_id):
-
     if request.method == "OPTIONS":
         return "", 200
 
-    user_id, rol, error = autorizar_personal_administrativo()
-
+    _, _, error = autorizar_personal_administrativo()
     if error:
         return error
 
     cursor = None
-
     try:
         cursor = mysql.connection.cursor()
-
         exalumno = obtener_datos_exalumno(cursor, usuario_id)
 
         if not exalumno:
@@ -1460,18 +1355,17 @@ def obtener_materias_exalumno(usuario_id):
                 m.curso,
                 m.idMaterias
         """, (orientacion,))
-
         filas_materias = cursor.fetchall()
 
-        materias = []
-
-        for fila in filas_materias:
-            materias.append({
+        materias = [
+            {
                 "idMaterias": fila[0],
                 "nombre": fila[1],
                 "curso": fila[2],
                 "orientacion": fila[3]
-            })
+            }
+            for fila in filas_materias
+        ]
 
         cursor.execute("""
             SELECT mp.materias_idmaterias
@@ -1480,7 +1374,6 @@ def obtener_materias_exalumno(usuario_id):
             WHERE mp.ex_alumno_idex_alumno = %s
               AND LOWER(TRIM(m.orientacion)) = LOWER(TRIM(%s))
         """, (id_exalumno, orientacion))
-
         filas_pendientes = cursor.fetchall()
 
         materias_pendientes = [
@@ -1504,7 +1397,6 @@ def obtener_materias_exalumno(usuario_id):
 
     except Exception as e:
         print("ERROR OBTENIENDO MATERIAS:", str(e), flush=True)
-
         return jsonify({
             "error": "No se pudieron consultar las materias."
         }), 500
@@ -1514,22 +1406,16 @@ def obtener_materias_exalumno(usuario_id):
             cursor.close()
 
 
-@app.route(
-    "/api/secretaria/materias-pendientes",
-    methods=["POST", "OPTIONS"]
-)
+@app.route("/api/secretaria/materias-pendientes", methods=["POST", "OPTIONS"])
 def guardar_materias_pendientes():
-
     if request.method == "OPTIONS":
         return "", 200
 
-    user_id, rol, error = autorizar_personal_administrativo()
-
+    _, _, error = autorizar_personal_administrativo()
     if error:
         return error
 
     datos = request.get_json(silent=True) or {}
-
     usuario_id = datos.get("usuario_id")
     materias_ids = datos.get("materias_ids")
 
@@ -1543,10 +1429,8 @@ def guardar_materias_pendientes():
         return jsonify({"error": "Hay identificadores inválidos."}), 400
 
     cursor = None
-
     try:
         cursor = mysql.connection.cursor()
-
         exalumno = obtener_datos_exalumno(cursor, usuario_id)
 
         if not exalumno:
@@ -1562,7 +1446,6 @@ def guardar_materias_pendientes():
             WHERE LOWER(TRIM(orientacion)) = LOWER(TRIM(%s))
               AND curso IS NOT NULL
         """, (orientacion,))
-
         ids_permitidos = {int(fila[0]) for fila in cursor.fetchall()}
 
         cursor.execute("""
@@ -1570,10 +1453,7 @@ def guardar_materias_pendientes():
             FROM materias_pendientes
             WHERE ex_alumno_idex_alumno = %s
         """, (id_exalumno,))
-
-        ids_existentes = {
-            int(fila[0]) for fila in cursor.fetchall()
-        }
+        ids_existentes = {int(fila[0]) for fila in cursor.fetchall()}
 
         nuevas = set(materias_ids) - ids_existentes
 
@@ -1603,7 +1483,6 @@ def guardar_materias_pendientes():
     except Exception as e:
         mysql.connection.rollback()
         print("ERROR GUARDANDO MATERIAS:", str(e), flush=True)
-
         return jsonify({
             "error": "No se pudieron guardar las materias."
         }), 500
@@ -1611,6 +1490,7 @@ def guardar_materias_pendientes():
     finally:
         if cursor:
             cursor.close()
+
 
 # ============================================================
 # INSCRIPCIÓN A MESAS DE EXAMEN - EXALUMNOS
@@ -1628,7 +1508,6 @@ def obtener_mesas_exalumno():
     cursor = None
     try:
         cursor = mysql.connection.cursor()
-
         exalumno = obtener_datos_exalumno(cursor, user_id)
         if not exalumno:
             return jsonify({
@@ -1726,7 +1605,6 @@ def inscribir_mesa_exalumno():
     cursor = None
     try:
         cursor = mysql.connection.cursor()
-
         exalumno = obtener_datos_exalumno(cursor, user_id)
         if not exalumno:
             return jsonify({"error": "No se encontró el perfil del exalumno."}), 404
@@ -1741,7 +1619,6 @@ def inscribir_mesa_exalumno():
             WHERE mp.ex_alumno_idex_alumno = %s
               AND LOWER(TRIM(m.orientacion)) = LOWER(TRIM(%s))
         """, (id_exalumno, orientacion))
-
         ids_habilitados = {int(fila[0]) for fila in cursor.fetchall()}
 
         if not set(materias_ids).issubset(ids_habilitados):
@@ -1754,7 +1631,6 @@ def inscribir_mesa_exalumno():
             FROM inscripcion_mesa
             WHERE ex_alumno_idex_alumno = %s
         """, (id_exalumno,))
-
         ya_inscriptas = {int(fila[0]) for fila in cursor.fetchall()}
         nuevas = set(materias_ids) - ya_inscriptas
 
@@ -1809,7 +1685,6 @@ def baja_mesa_exalumno():
     cursor = None
     try:
         cursor = mysql.connection.cursor()
-
         exalumno = obtener_datos_exalumno(cursor, user_id)
         if not exalumno:
             return jsonify({"error": "No se encontró el perfil del exalumno."}), 404
@@ -1846,14 +1721,13 @@ def listar_inscriptos_mesa_secretaria():
     if request.method == "OPTIONS":
         return "", 200
 
-    user_id, rol, error = autorizar_personal_administrativo()
+    _, _, error = autorizar_personal_administrativo()
     if error:
         return error
 
     cursor = None
     try:
         cursor = mysql.connection.cursor()
-
         cursor.execute("""
             SELECT
                 im.idinscripcion_mesa,
@@ -1879,10 +1753,9 @@ def listar_inscriptos_mesa_secretaria():
                 ON u.perfil_idperfil = p.idperfil
             ORDER BY im.fecha_inscripcion DESC, m.curso, m.Materiascol
         """)
-
         filas = cursor.fetchall()
-        inscriptos = []
 
+        inscriptos = []
         for fila in filas:
             fecha_ins = (
                 fila[1].strftime("%Y-%m-%d %H:%M:%S")
@@ -1919,7 +1792,7 @@ def armar_mesa_secretaria():
     if request.method == "OPTIONS":
         return "", 200
 
-    user_id, rol, error = autorizar_personal_administrativo()
+    _, _, error = autorizar_personal_administrativo()
     if error:
         return error
 
@@ -1933,7 +1806,6 @@ def armar_mesa_secretaria():
     cursor = None
     try:
         cursor = mysql.connection.cursor()
-
         cursor.execute("""
             SELECT idMaterias, Materiascol, curso
             FROM materias
@@ -1941,8 +1813,8 @@ def armar_mesa_secretaria():
               AND LOWER(TRIM(curso)) = LOWER(TRIM(%s))
             LIMIT 1
         """, (materia_nombre, curso_codigo))
-
         fila_materia = cursor.fetchone()
+
         if not fila_materia:
             return jsonify({
                 "error": f"No se encontró la materia '{materia_nombre}' ({curso_codigo}) en la base de datos."
@@ -1958,6 +1830,7 @@ def armar_mesa_secretaria():
             LIMIT 1
         """, (curso_codigo,))
         fila_curso = cursor.fetchone()
+
         if not fila_curso:
             return jsonify({
                 "error": f"No se encontró el curso '{curso_codigo}' en la tabla cursos."
@@ -1972,8 +1845,8 @@ def armar_mesa_secretaria():
               AND materias_idMaterias = %s
             LIMIT 1
         """, (id_curso, id_materia))
-
         existente = cursor.fetchone()
+
         if existente:
             id_materias_cursos = existente[0]
         else:
@@ -1996,7 +1869,6 @@ def armar_mesa_secretaria():
             INNER JOIN usuario u ON u.perfil_idperfil = p.idperfil
             WHERE im.materias_idMaterias = %s
         """, (id_materia,))
-
         inscriptos_materia = cursor.fetchall()
 
         cursor.execute("""
@@ -2054,7 +1926,6 @@ def confirmar_asistencia_mesa_exalumno():
     cursor = None
     try:
         cursor = mysql.connection.cursor()
-
         exalumno = obtener_datos_exalumno(cursor, user_id)
         if not exalumno:
             return jsonify({"error": "No se encontró el perfil del exalumno."}), 404
@@ -2068,8 +1939,8 @@ def confirmar_asistencia_mesa_exalumno():
               AND ex_alumno_idex_alumno = %s
             LIMIT 1
         """, (int(id_inscripcion), id_exalumno))
-
         fila = cursor.fetchone()
+
         if not fila:
             return jsonify({"error": "No se encontró la inscripción solicitada."}), 404
 
@@ -2102,7 +1973,7 @@ def confirmar_asistencia_mesa_exalumno():
 
 
 # ============================================================
-# CALENDARIO - EVENTOS (ADMIN / USUARIO)
+# CALENDARIO - EVENTOS
 # ============================================================
 @app.route("/api/calendario", methods=["GET", "POST", "OPTIONS"])
 def gestionar_calendario():
@@ -2134,6 +2005,10 @@ def gestionar_calendario():
                 for fila in filas
             ]
             return jsonify({"eventos": eventos}), 200
+
+        _, _, error_auth = autorizar_personal_administrativo()
+        if error_auth:
+            return error_auth
 
         datos = request.get_json(silent=True) or {}
         titulo = str(datos.get("titulo") or "").strip()
@@ -2195,6 +2070,10 @@ def gestionar_calendario():
 def modificar_o_eliminar_evento_calendario(evento_id):
     if request.method == "OPTIONS":
         return "", 200
+
+    _, _, error_auth = autorizar_personal_administrativo()
+    if error_auth:
+        return error_auth
 
     cursor = None
     try:
@@ -2267,7 +2146,10 @@ def modificar_o_eliminar_evento_calendario(evento_id):
 
     finally:
         if cursor:
-            cursor.close()# ============================================================
+            cursor.close()
+
+
+# ============================================================
 # BOLSA DE TRABAJO - GENERAL E INSTITUCIONAL (CRUD + CV)
 # ============================================================
 
@@ -2275,62 +2157,6 @@ TIPOS_BOLSA_VALIDOS = ("general", "institucional")
 ESTADOS_OFERTA_VALIDOS = ("borrador", "publicada", "pausada", "cerrada")
 TIPOS_POSTULACION_VALIDOS = ("oferta", "espontanea")
 ESTADOS_POSTULACION_VALIDOS = ("pendiente", "revision", "aceptada", "rechazada")
-EXTENSIONES_CV_PERMITIDAS = {"pdf"}
-
-
-# TEMPORAL: se saltea la validación de sesión para probar el CRUD sin login.
-# Cuando arreglen el login, descomentar la validación original abajo.
-def autorizar_personal_administrativo_bolsa():
-    return 0, "secretaria", None
-
-    # --- VALIDACIÓN ORIGINAL (descomentar cuando arreglen el login) ---
-    # user_id = obtener_usuario_del_token()
-    #
-    # if not user_id:
-    #     return None, None, (
-    #         jsonify({"error": "La sesión no es válida o venció."}),
-    #         401
-    #     )
-    #
-    # cursor = None
-    # try:
-    #     cursor = mysql.connection.cursor()
-    #     cursor.execute("""
-    #         SELECT r.nombre_rol
-    #         FROM usuario u
-    #         LEFT JOIN roles r ON u.rol_id = r.idINT
-    #         WHERE u.id = %s
-    #         LIMIT 1
-    #     """, (user_id,))
-    #     resultado = cursor.fetchone()
-    #     if not resultado:
-    #         return None, None, (
-    #             jsonify({"error": "No se encontró el usuario."}),
-    #             401
-    #         )
-    #     rol = validar_rol(resultado[0])
-    #     if rol not in ("secretaria", "conduccion"):
-    #         return None, None, (
-    #             jsonify({"error": "No tenés permiso para realizar esta operación."}),
-    #             403
-    #         )
-    #     return user_id, rol, None
-    # except Exception as e:
-    #     print("ERROR AL VALIDAR PERSONAL:", str(e), flush=True)
-    #     return None, None, (
-    #         jsonify({"error": "No se pudo validar el permiso de acceso."}),
-    #         500
-    #     )
-    # finally:
-    #     if cursor:
-    #         cursor.close()
-
-
-def construir_url_archivo(nombre_archivo):
-    base_url = request.host_url.rstrip("/")
-    if base_url.startswith("http://") and "railway.app" in base_url:
-        base_url = "https://" + base_url[len("http://"):]
-    return f"{base_url}/uploads/{nombre_archivo}"
 
 
 def guardar_cv_archivo(archivo):
@@ -2921,27 +2747,24 @@ def eliminar_postulacion_bolsa(postulacion_id):
     finally:
         if cursor:
             cursor.close()
-        
+
+
 # ============================================================
 # SEGUIMIENTO DE EGRESADOS - FORMULARIO DEL EXALUMNO
 # ============================================================
 
 @app.route("/api/egresado/seguimiento", methods=["GET", "OPTIONS"])
 def obtener_seguimiento_egresado():
-
     if request.method == "OPTIONS":
         return "", 200
 
     user_id = obtener_usuario_del_token()
-
     if not user_id:
         return jsonify({"error": "La sesión no es válida o venció."}), 401
 
     cursor = None
-
     try:
         cursor = mysql.connection.cursor()
-
         cursor.execute("""
             SELECT
                 u.perfil_idperfil,
@@ -2953,7 +2776,6 @@ def obtener_seguimiento_egresado():
             WHERE u.id = %s
             LIMIT 1
         """, (user_id,))
-
         usuario = cursor.fetchone()
 
         if not usuario:
@@ -2989,7 +2811,6 @@ def obtener_seguimiento_egresado():
             WHERE perfil_idperfil = %s
             LIMIT 1
         """, (perfil_id,))
-
         datos = cursor.fetchone()
 
         if not datos:
@@ -3023,12 +2844,10 @@ def obtener_seguimiento_egresado():
 
 @app.route("/api/egresado/seguimiento", methods=["POST", "OPTIONS"])
 def guardar_seguimiento_egresado():
-
     if request.method == "OPTIONS":
         return "", 200
 
     user_id = obtener_usuario_del_token()
-
     if not user_id:
         return jsonify({"error": "La sesión no es válida o venció."}), 401
 
@@ -3036,19 +2855,13 @@ def guardar_seguimiento_egresado():
 
     def obtener_si_no(campo):
         valor = datos.get(campo)
-
         if valor in (None, "", "null"):
             return None
-
         if valor is True or valor == 1 or valor == "1":
             return 1
-
         if valor is False or valor == 0 or valor == "0":
             return 0
-
-        raise ValueError(
-            "El campo " + campo + " debe ser Sí, No o estar vacío."
-        )
+        raise ValueError("El campo " + campo + " debe ser Sí, No o estar vacío.")
 
     try:
         trabaja = obtener_si_no("trabaja_actualmente")
@@ -3065,24 +2878,14 @@ def guardar_seguimiento_egresado():
     otras_actividades = str(datos.get("otras_actividades") or "").strip()
     informacion_adicional = str(datos.get("informacion_adicional") or "").strip()
 
-    campos_texto = [
-        lugar_trabajo,
-        puesto_trabajo,
-        institucion,
-        carrera,
-        anio
-    ]
-
-    if any(len(campo) > 255 for campo in campos_texto):
+    if any(len(c) > 255 for c in [lugar_trabajo, puesto_trabajo, institucion, carrera, anio]):
         return jsonify({
             "error": "Uno de los campos supera los 255 caracteres."
         }), 400
 
     cursor = None
-
     try:
         cursor = mysql.connection.cursor()
-
         cursor.execute("""
             SELECT
                 u.perfil_idperfil,
@@ -3094,7 +2897,6 @@ def guardar_seguimiento_egresado():
             WHERE u.id = %s
             LIMIT 1
         """, (user_id,))
-
         usuario = cursor.fetchone()
 
         if not usuario:
@@ -3163,9 +2965,7 @@ def guardar_seguimiento_egresado():
     except Exception as e:
         if cursor:
             mysql.connection.rollback()
-
         print("ERROR AL GUARDAR SEGUIMIENTO:", str(e), flush=True)
-
         return jsonify({
             "error": "No se pudieron guardar las respuestas."
         }), 500
@@ -3177,29 +2977,20 @@ def guardar_seguimiento_egresado():
 
 # ============================================================
 # SEGUIMIENTO DE EGRESADOS - ADMINISTRACIÓN
-# Acceso exclusivo para Administrador y Secretaría
 # ============================================================
-
-# ------------------------------------------------------------
-# 1. LISTADO DE EGRESADOS
-# ------------------------------------------------------------
 
 @app.route("/api/administracion/egresados", methods=["GET", "OPTIONS"])
 def listar_egresados():
-
     if request.method == "OPTIONS":
         return "", 200
 
-    user_id, rol, error = autorizar_seguimiento_egresados()
-
+    _, _, error = autorizar_seguimiento_egresados()
     if error:
         return error
 
     cursor = None
-
     try:
         cursor = mysql.connection.cursor()
-
         cursor.execute("""
             SELECT
                 p.idperfil,
@@ -3229,13 +3020,10 @@ def listar_egresados():
                 AND p.es_exalumno = 1
             ORDER BY u.apellido ASC, u.nombre ASC
         """)
-
         resultados = cursor.fetchall()
 
-        egresados = []
-
-        for fila in resultados:
-            egresados.append({
+        egresados = [
+            {
                 "perfil_idperfil": fila[0],
                 "usuario_id": fila[1],
                 "nombre": fila[2] or "",
@@ -3245,7 +3033,9 @@ def listar_egresados():
                 "orientacion": fila[6] or "",
                 "anio_egreso": fila[7],
                 "fecha_ultima_respuesta": fila[8]
-            })
+            }
+            for fila in resultados
+        ]
 
         return jsonify({
             "egresados": egresados,
@@ -3254,7 +3044,6 @@ def listar_egresados():
 
     except Exception as e:
         print("ERROR AL LISTAR EGRESADOS:", str(e), flush=True)
-
         return jsonify({
             "error": "No se pudo obtener el listado de egresados."
         }), 500
@@ -3264,29 +3053,18 @@ def listar_egresados():
             cursor.close()
 
 
-# ------------------------------------------------------------
-# 2. FICHA INDIVIDUAL E HISTORIAL DE CONTACTOS
-# ------------------------------------------------------------
-
-@app.route(
-    "/api/administracion/egresados/<int:perfil_id>",
-    methods=["GET", "OPTIONS"]
-)
+@app.route("/api/administracion/egresados/<int:perfil_id>", methods=["GET", "OPTIONS"])
 def obtener_ficha_egresado(perfil_id):
-
     if request.method == "OPTIONS":
         return "", 200
 
-    user_id, rol, error = autorizar_seguimiento_egresados()
-
+    _, _, error = autorizar_seguimiento_egresados()
     if error:
         return error
 
     cursor = None
-
     try:
         cursor = mysql.connection.cursor()
-
         cursor.execute("""
             SELECT
                 p.idperfil,
@@ -3314,7 +3092,6 @@ def obtener_ficha_egresado(perfil_id):
                     IN ('exalumno', 'ex_alumno')
             LIMIT 1
         """, (perfil_id,))
-
         fila = cursor.fetchone()
 
         if not fila:
@@ -3351,11 +3128,9 @@ def obtener_ficha_egresado(perfil_id):
             WHERE perfil_idperfil = %s
             LIMIT 1
         """, (perfil_id,))
-
         fila_seguimiento = cursor.fetchone()
 
         seguimiento = None
-
         if fila_seguimiento:
             seguimiento = {
                 "trabaja_actualmente": fila_seguimiento[0],
@@ -3387,27 +3162,23 @@ def obtener_ficha_egresado(perfil_id):
             WHERE h.perfil_idperfil = %s
             ORDER BY h.fecha_contacto DESC, h.id DESC
         """, (perfil_id,))
-
         filas_historial = cursor.fetchall()
 
-        historial = []
-
-        for contacto in filas_historial:
-            historial.append({
+        historial = [
+            {
                 "id": contacto[0],
                 "informacion_obtenida": contacto[1] or "",
                 "observaciones": contacto[2] or "",
                 "fecha_contacto": contacto[3],
                 "usuario_contacto_id": contacto[4],
                 "usuario_contacto": (
-                    " ".join(
-                        parte for parte in (contacto[5], contacto[6])
-                        if parte
-                    )
+                    " ".join(parte for parte in (contacto[5], contacto[6]) if parte)
                     if contacto[5] or contacto[6]
                     else "Usuario no disponible"
                 )
-            })
+            }
+            for contacto in filas_historial
+        ]
 
         return jsonify({
             "egresado": egresado,
@@ -3417,7 +3188,6 @@ def obtener_ficha_egresado(perfil_id):
 
     except Exception as e:
         print("ERROR AL OBTENER FICHA DE EGRESADO:", str(e), flush=True)
-
         return jsonify({
             "error": "No se pudo cargar la ficha del egresado."
         }), 500
@@ -3427,33 +3197,18 @@ def obtener_ficha_egresado(perfil_id):
             cursor.close()
 
 
-# ------------------------------------------------------------
-# 3. REGISTRAR UN CONTACTO CON EL EGRESADO
-# ------------------------------------------------------------
-
-@app.route(
-    "/api/administracion/egresados/<int:perfil_id>/contactos",
-    methods=["POST", "OPTIONS"]
-)
+@app.route("/api/administracion/egresados/<int:perfil_id>/contactos", methods=["POST", "OPTIONS"])
 def registrar_contacto_egresado(perfil_id):
-
     if request.method == "OPTIONS":
         return "", 200
 
-    user_id, rol, error = autorizar_seguimiento_egresados()
-
+    user_id, _, error = autorizar_seguimiento_egresados()
     if error:
         return error
 
     datos = request.get_json(silent=True) or {}
-
-    informacion = str(
-        datos.get("informacion_obtenida") or ""
-    ).strip()
-
-    observaciones = str(
-        datos.get("observaciones") or ""
-    ).strip()
+    informacion = str(datos.get("informacion_obtenida") or "").strip()
+    observaciones = str(datos.get("observaciones") or "").strip()
 
     if not informacion and not observaciones:
         return jsonify({
@@ -3461,10 +3216,8 @@ def registrar_contacto_egresado(perfil_id):
         }), 400
 
     cursor = None
-
     try:
         cursor = mysql.connection.cursor()
-
         cursor.execute("""
             SELECT p.idperfil
             FROM perfil p
@@ -3478,7 +3231,6 @@ def registrar_contacto_egresado(perfil_id):
                     IN ('exalumno', 'ex_alumno')
             LIMIT 1
         """, (perfil_id,))
-
         egresado = cursor.fetchone()
 
         if not egresado:
@@ -3494,12 +3246,7 @@ def registrar_contacto_egresado(perfil_id):
                 observaciones
             )
             VALUES (%s, %s, %s, %s)
-        """, (
-            perfil_id,
-            user_id,
-            informacion,
-            observaciones
-        ))
+        """, (perfil_id, user_id, informacion, observaciones))
 
         mysql.connection.commit()
 
@@ -3511,9 +3258,7 @@ def registrar_contacto_egresado(perfil_id):
     except Exception as e:
         if cursor:
             mysql.connection.rollback()
-
         print("ERROR AL REGISTRAR CONTACTO:", str(e), flush=True)
-
         return jsonify({
             "error": "No se pudo registrar el contacto."
         }), 500
