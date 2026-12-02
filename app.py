@@ -2928,11 +2928,7 @@ def eliminar_postulacion_bolsa(postulacion_id):
     finally:
         if cursor:
             cursor.close()
-<<<<<<< HEAD
-            
-=======
-
-
+        
 # ============================================================
 # SEGUIMIENTO DE EGRESADOS - FORMULARIO DEL EXALUMNO
 # ============================================================
@@ -3534,7 +3530,6 @@ def registrar_contacto_egresado(perfil_id):
             cursor.close()
 
 
->>>>>>> fd1ab9a2115d116ac28cb76a100d17d0012664ea
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port)
