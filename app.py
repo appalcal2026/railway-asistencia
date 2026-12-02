@@ -7,11 +7,14 @@ from werkzeug.utils import secure_filename
 from google.oauth2 import id_token
 from google.auth.transport import requests as google_requests
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
+from groq import Groq
 
 from datetime import date
 import os
 import uuid
 import mysql.connector
+import mysql.connector
+from groq import Groq
 
 
 def get_db_connection():
@@ -35,6 +38,14 @@ app.config["MYSQL_DB"] = os.environ.get("DB_NAME")
 app.config["MYSQL_PORT"] = int(os.environ.get("DB_PORT", 3306))
 
 mysql = MySQL(app)
+
+def obtener_cliente_groq():
+    api_key = os.getenv("GROQ_API_KEY")
+
+    if not api_key:
+        raise ValueError("No está configurada la clave GROQ_API_KEY")
+
+    return Groq(api_key=api_key)
 
 CORS(
     app,
