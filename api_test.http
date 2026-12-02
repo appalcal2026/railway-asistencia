@@ -1,187 +1,164 @@
- @URL = https://railway-asistencia-production.up.railway.app
- 
- #https://ralewayapi-production.up.railway.app
+@URL = https://railway-asistencia-production.up.railway.app
+@token = PEGA_AQUI_EL_TOKEN_DEL_LOGIN
 
-###
-# Obtener todos los usuarios
-GET {{URL}}/traer_usuarios
+### ==========================================
+### 0. LOGIN, SESIONES Y EXALUMNOS
+### ==========================================
 
-###
-# Crear usuario
-POST {{URL}}/nuevo_usuario
-Content-Type: application/json
-
-{
-    "nombre": "Juan",
-    "apellido": "Perez",
-    "provincia": "Buenos Aires"
-}
-
-
-###
-# Actualizar usuario con id=1
-PUT {{URL}}/actualizar_usuario/2
-Content-Type: application/json
-
-{
-    "nom": "Juan Actualizado"
-}
-
-###
-# Eliminar usuario con id=1
-DELETE {{URL}}/eliminar_usuario/6
-
-###
-GET {{URL}}/nueva_ruta
-
-#########################################
-
-# obtener todos los usuarios
-GET {{URL}}/traer_usuarios
-
-###
-# Crear usuario
-POST {{URL}}/nuevo_usuario
-Content-Type: application/json
-
-{
-    "nombre": "Pablo",
-    "apellido": "Navas",
-    "provincia": "Misiones"
-}
-
-###
-# Actualizar usuario con id=1
-PUT {{URL}}/actualizar_usuario/1
-Content-Type: application/json
-
-{
-    "nom": "Juan Actualizado"
-}
-
-###
-# Eliminar usuario con id=1
-DELETE {{URL}}/eliminar_usuario/1
-
-
-##################################
-
-
-#### 0. CREAR MODALIDAD
-POST {{URL}}/modalidad
-Content-Type: application/json
-
-{
-    "nombre_modalidad": "Programacion"
-}
-
-###
-
-### 1. CREAR CURSO
-POST {{URL}}/curso
-Content-Type: application/json
-
-{
-    "nombre_curso": "7B",
-    "modalidad_idmodalidad": 1
-}
-
-###
-
-### 2. CREAR ALUMNO
-POST {{URL}}/alumno
-Content-Type: application/json
-
-{
-    "nombre": "Agustina",
-    "apellido": "Centeno",
-    "Cursos_idCursos": 1
-}
-
-###
-
-### 3. CREAR PRECEPTOR
-POST {{URL}}/preceptor
-Content-Type: application/json
-
-{
-    "nombre_usuario": "Santiago",
-    "email": "santi.pro@sagradoalcal.edu.ar",
-    "contraseña": 12378
-}
-
-###
-
-### 4. REGISTRAR NUEVA ASISTENCIA
-POST {{URL}}/nueva_asistencia
-Content-Type: application/json
-
-{
-    "fecha": "2026-07-06 07:55:00",
-    "estado": 1,
-    "id_preceptor": 1,
-    "id_alumno": 1
-}
-
-###
-### 5.AVISO DE ASISTENCIA
-POST {{URL}}/nueva_notificacion
-Content-Type: application/json
-
-{
-    "titulo": "Aviso de Asistencia",
-    "mensaje": "Se registro una falta el dia de hoy.",
-    "fecha": "2026-07-08 12:45:00",
-    "Alumno_idAlumno": 1
-}
-
-### 6. OBTENER HISTORIAL DE ASISTENCIAS
-GET {{URL}}/traer_asistencias
-
-###
+### Login Secretaría (copiá el "token" de la respuesta y pegalo en @token arriba)
 POST {{URL}}/login
 Content-Type: application/json
 
 {
-   "email": "usuario03@railway.test",
-   "contraseña": "HASH_DE_PRUEBA_03"
+  "email": "secretaria@sagradoalcal.edu.ar",
+  "password": "alumno4209"
 }
 
+### Ver perfil del usuario autenticado
+GET {{URL}}/perfil
+Authorization: Bearer {{token}}
 
-###
-POST {{URL}}/guardar-perfil
+### Actualizar perfil / confirmar exalumno
+PUT {{URL}}/perfil
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
-  "nombre": "Juan",
-  "apellido": "Pérez",
-  "email": "juan.perez@example.com",
   "telefono": "1122334405",
   "es_exalumno": true,
   "orientacion": "Técnica"
 }
 
-### Listar novedades
-GET {{URL}}/api/novedades
+### Ver exalumnos unidos con sesión activa en MySQL
+GET {{URL}}/api/administracion/sesiones-exalumnos
+Authorization: Bearer {{token}}
 
-### Crear novedad de prueba
-POST {{URL}}/api/novedades
+### Cerrar sesión (marca activa = 0 en sesiones_usuario)
+POST {{URL}}/logout
+Authorization: Bearer {{token}}
+
+
+### ==========================================
+### 1. USUARIOS / ASISTENCIA / CURSOS / ALUMNOS
+### ==========================================
+
+### Obtener todos los usuarios
+GET {{URL}}/traer_usuarios
+
+### Crear usuario
+POST {{URL}}/nuevo_usuario
 Content-Type: application/json
 
 {
-  "titulo": "Hola,esto es el colegio",
-  "descripcion": "Colegio instituto sagrado alcal ",
-  "fecha_creada": "11-12-2026"
+  "nombre": "Juan",
+  "apellido": "Perez",
+  "provincia": "Buenos Aires"
 }
 
-@baseUrl = https://railway-asistencia-production.up.railway.app
+### Actualizar usuario con id=2
+PUT {{URL}}/actualizar_usuario/2
+Content-Type: application/json
 
-### 1. Listar todos los eventos del calendario
-GET {{baseUrl}}/api/calendario
+{
+  "nom": "Juan Actualizado"
+}
+
+### Eliminar usuario con id=6
+DELETE {{URL}}/eliminar_usuario/6
+
+### Crear modalidad
+POST {{URL}}/modalidad
+Content-Type: application/json
+
+{
+  "nombre_modalidad": "Programacion"
+}
+
+### Crear curso
+POST {{URL}}/curso
+Content-Type: application/json
+
+{
+  "nombre_curso": "7B",
+  "modalidad_idmodalidad": 1
+}
+
+### Crear alumno
+POST {{URL}}/alumno
+Content-Type: application/json
+
+{
+  "nombre": "Agustina",
+  "apellido": "Centeno",
+  "Cursos_idCursos": 1
+}
+
+### Crear preceptor
+POST {{URL}}/preceptor
+Content-Type: application/json
+
+{
+  "nombre_usuario": "Santiago",
+  "email": "santi.pro@sagradoalcal.edu.ar",
+  "contraseña": "12378"
+}
+
+### Registrar nueva asistencia (requiere token)
+POST {{URL}}/nueva_asistencia
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "fecha": "2026-07-06 07:55:00",
+  "id_alumno": 1,
+  "opcionSeleccionada": 1
+}
+
+### Aviso de asistencia / notificación
+POST {{URL}}/nueva_notificacion
+Content-Type: application/json
+
+{
+  "titulo": "Aviso de Asistencia",
+  "mensaje": "Se registro una falta el dia de hoy.",
+  "fecha": "2026-07-08 12:45:00",
+  "Alumno_idAlumno": 1
+}
+
+### Obtener historial de asistencias
+GET {{URL}}/traer_asistencias
+
+
+### ==========================================
+### 2. NOVEDADES
+### ==========================================
+
+### Listar novedades
+GET {{URL}}/api/novedades
+
+### Crear novedad de prueba (requiere token admin)
+POST {{URL}}/api/novedades
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "titulo": "Hola, esto es el colegio",
+  "descripcion": "Colegio instituto sagrado alcal",
+  "imagen": ""
+}
+
+
+### ==========================================
+### 3. CALENDARIO
+### ==========================================
+
+### Listar todos los eventos del calendario
+GET {{URL}}/api/calendario
 Accept: application/json
 
-### 2. Crear un nuevo evento en el calendario
-POST {{baseUrl}}/api/calendario
+### Crear un nuevo evento en el calendario (requiere token admin)
+POST {{URL}}/api/calendario
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -193,8 +170,9 @@ Content-Type: application/json
   "descripcion": "Evaluación del segundo cuatrimestre"
 }
 
-### 3. Actualizar un evento existente (reemplazá 1 por el id real)
-PUT {{baseUrl}}/api/calendario/1
+### Actualizar un evento existente (reemplazá 1 por el id real)
+PUT {{URL}}/api/calendario/1
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -206,24 +184,27 @@ Content-Type: application/json
   "descripcion": "Nuevo horario confirmado por Secretaría"
 }
 
-### 4. Eliminar un evento (reemplazá 1 por el id real)
-DELETE {{baseUrl}}/api/calendario/1
+### Eliminar un evento (reemplazá 1 por el id real)
+DELETE {{URL}}/api/calendario/1
+Authorization: Bearer {{token}}
 Accept: application/json
 
+
 ### ==========================================
-### BOLSA DE TRABAJO - SAGRADO ALCAL (PRUEBAS)
+### 4. BOLSA DE TRABAJO - SAGRADO ALCAL
 ### ==========================================
 
-### 1. Listar ofertas publicadas - Bolsa Institucional
+### Listar ofertas publicadas - Bolsa Institucional
 GET {{URL}}/api/bolsa/ofertas?tipo_bolsa=institucional&solo_publicadas=true
 Accept: application/json
 
-### 2. Listar ofertas publicadas - Bolsa General
+### Listar ofertas publicadas - Bolsa General
 GET {{URL}}/api/bolsa/ofertas?tipo_bolsa=general&solo_publicadas=true
 Accept: application/json
 
-### 3. Crear oferta institucional
+### Crear oferta institucional (requiere token admin)
 POST {{URL}}/api/bolsa/ofertas
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -241,8 +222,9 @@ Content-Type: application/json
   "fecha_cierre": "2026-12-20"
 }
 
-### 4. Crear oferta general
+### Crear oferta general (requiere token admin)
 POST {{URL}}/api/bolsa/ofertas
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -257,12 +239,13 @@ Content-Type: application/json
   "estado": "publicada"
 }
 
-### 5. Ver detalle de una oferta por ID (cambiá 1 por el id real)
+### Ver detalle de una oferta por ID (cambiá 1 por el id real)
 GET {{URL}}/api/bolsa/ofertas/1
 Accept: application/json
 
-### 6. Editar oferta completa (cambiá 1 por el id real)
+### Editar oferta completa (cambiá 1 por el id real)
 PUT {{URL}}/api/bolsa/ofertas/1
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
@@ -271,15 +254,16 @@ Content-Type: application/json
   "estado": "publicada"
 }
 
-### 7. Cambiar estado de oferta (cambiá 1 por el id real)
+### Cambiar estado de oferta (cambiá 1 por el id real)
 PATCH {{URL}}/api/bolsa/ofertas/1/estado
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
   "estado": "pausada"
 }
 
-### 8. Enviar postulación a oferta (cambiá oferta_id por el id real de oferta)
+### Enviar postulación a oferta (cambiá oferta_id por el id real de oferta)
 POST {{URL}}/api/bolsa/postulaciones
 Content-Type: application/json
 
@@ -297,7 +281,7 @@ Content-Type: application/json
   "cv_url": "https://ejemplo.com/cvs/lucia-gomez.pdf"
 }
 
-### 9. Enviar postulación espontánea
+### Enviar postulación espontánea
 POST {{URL}}/api/bolsa/postulaciones
 Content-Type: application/json
 
@@ -315,20 +299,24 @@ Content-Type: application/json
   "cv_url": "https://ejemplo.com/cvs/martin-perez.pdf"
 }
 
-### 10. Listar postulaciones en panel administrativo
+### Listar postulaciones en panel administrativo (requiere token admin)
 GET {{URL}}/api/bolsa/postulaciones?tipo_bolsa=institucional
+Authorization: Bearer {{token}}
 Accept: application/json
 
-### 11. Cambiar estado de postulación (cambiá 1 por el id real)
+### Cambiar estado de postulación (cambiá 1 por el id real)
 PATCH {{URL}}/api/bolsa/postulaciones/1/estado
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
   "estado": "revision"
 }
 
-### 12. Eliminar postulación y oferta de prueba (cambiá 1 por los ids reales)
+### Eliminar postulación y oferta de prueba (cambiá 1 por los ids reales)
 DELETE {{URL}}/api/bolsa/postulaciones/1
+Authorization: Bearer {{token}}
 
 ###
 DELETE {{URL}}/api/bolsa/ofertas/1
+Authorization: Bearer {{token}}
