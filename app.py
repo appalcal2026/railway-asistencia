@@ -987,6 +987,7 @@ def login_google():
         }), 500
 
 
+
 @app.route("/login/google/movil", methods=["POST", "OPTIONS"])
 def login_google_movil():
     if request.method == "OPTIONS":
@@ -1021,12 +1022,19 @@ def login_google_movil():
                 "error": "Google no pudo verificar tu correo."
             }), 403
 
-        if not google_email.endswith(DOMINIO_INSTITUCIONAL):
+        # Excepción exclusiva para la cuenta Gmail de prueba.
+        EMAIL_PRECEPTOR_PRUEBA = "pruebapreceptor@gmail.com"
+
+        es_correo_institucional = google_email.endswith(DOMINIO_INSTITUCIONAL)
+        es_correo_prueba = google_email == EMAIL_PRECEPTOR_PRUEBA
+
+        if not es_correo_institucional and not es_correo_prueba:
             return jsonify({
-                "error": "Debes utilizar un correo institucional (@sagradoalcal.edu.ar)."
+                "error": "El correo no está autorizado para ingresar."
             }), 403
 
         cursor = mysql.connection.cursor()
+
         sql = """
             SELECT
                 u.id,
@@ -1042,6 +1050,7 @@ def login_google_movil():
                OR LOWER(u.google_email) = LOWER(%s)
             LIMIT 1
         """
+
         cursor.execute(sql, (google_email, google_email))
         usuario = cursor.fetchone()
         cursor.close()
@@ -1052,9 +1061,19 @@ def login_google_movil():
             }), 403
 
         datos_usuario = preparar_respuesta_usuario(usuario)
-        if datos_usuario["rol"] not in ROLES_PERMITIDOS_SISTEMA:
+
+        # Habilitar Preceptor en el inicio de sesión móvil.
+        roles_permitidos_movil = set(ROLES_PERMITIDOS_SISTEMA) | {"preceptor"}
+
+        if datos_usuario["rol"] not in roles_permitidos_movil:
             return jsonify({
                 "error": "Tu rol no está habilitado para ingresar."
+            }), 403
+
+        # La cuenta Gmail de prueba debe tener rol Preceptor.
+        if es_correo_prueba and datos_usuario["rol"] != "preceptor":
+            return jsonify({
+                "error": "La cuenta de prueba debe tener el rol Preceptor."
             }), 403
 
         return jsonify({
