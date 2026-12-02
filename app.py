@@ -3409,6 +3409,7 @@ def registrar_llegada_tarde_curso():
             cursor.close()
 
     
+
 @app.route("/api/llegadas-tarde-curso/listar", methods=["GET"])
 @cross_origin()
 def listar_llegadas_tarde_curso():
@@ -3425,7 +3426,7 @@ def listar_llegadas_tarde_curso():
     try:
         cursor = mysql.connection.cursor()
 
-        # Verificar que el usuario sea Preceptor
+        # Verificar que sea Preceptor
         cursor.execute("""
             SELECT LOWER(r.nombre_rol)
             FROM usuario u
@@ -3434,26 +3435,32 @@ def listar_llegadas_tarde_curso():
             LIMIT 1
         """, (usuario_id,))
 
-        resultado_rol = cursor.fetchone()
+        rol = cursor.fetchone()
 
-        if not resultado_rol or resultado_rol[0] != "preceptor":
+        if not rol or rol[0] != "preceptor":
             return jsonify({
                 "error": "No tenés permiso para consultar estos registros."
             }), 403
 
+        # Consultar llegadas tarde individuales
         cursor.execute("""
             SELECT
-                l.id,
+                a.idasistencia,
+                al.nombre,
+                al.apellido,
                 c.nombre_curso,
-                l.fecha_hora,
+                a.fecha,
                 u.nombre,
                 u.apellido
-            FROM llegadas_tarde_curso l
-            INNER JOIN cursos c
-                ON l.curso_id = c.idCursos
-            INNER JOIN usuario u
-                ON l.usuario_id = u.id
-            ORDER BY l.fecha_hora DESC
+            FROM asistencia a
+            INNER JOIN alumno al
+                ON a.Alumno_idAlumno = al.idAlumno
+            LEFT JOIN cursos c
+                ON al.Cursos_idCursos = c.idCursos
+            LEFT JOIN usuario u
+                ON a.usuario_id = u.id
+            WHERE a.tipo_asistencia_idtipo_asistencia = 6
+            ORDER BY a.fecha DESC
         """)
 
         registros = cursor.fetchall()
@@ -3463,11 +3470,14 @@ def listar_llegadas_tarde_curso():
         for registro in registros:
             resultado.append({
                 "id": registro[0],
-                "curso": registro[1],
-                "fecha_hora": str(registro[2]),
+                "alumno": (
+                    f"{registro[1] or ''} {registro[2] or ''}"
+                ).strip(),
+                "curso": registro[3] or "Sin curso",
+                "fecha_hora": str(registro[4]),
                 "preceptor": (
-                    f"{registro[3] or ''} {registro[4] or ''}"
-                ).strip()
+                    f"{registro[5] or ''} {registro[6] or ''}"
+                ).strip() or "No disponible"
             })
 
         return jsonify({
@@ -3475,7 +3485,11 @@ def listar_llegadas_tarde_curso():
         }), 200
 
     except Exception as e:
-        print("ERROR AL LISTAR LLEGADAS TARDE:", str(e), flush=True)
+        print(
+            "ERROR AL LISTAR LLEGADAS TARDE:",
+            str(e),
+            flush=True
+        )
 
         return jsonify({
             "error": "No se pudieron consultar las llegadas tarde."
