@@ -3318,7 +3318,95 @@ def registrar_contacto_egresado(perfil_id):
     finally:
         if cursor:
             cursor.close()
+@app.route("/api/llegadas-tarde-curso", methods=["POST", "OPTIONS"])
+@cross_origin()
+def registrar_llegada_tarde_curso():
 
+    if request.method == "OPTIONS":
+        return "", 200
+
+    usuario_id = obtener_usuario_del_token()
+
+    if not usuario_id:
+        return jsonify({
+            "error": "La sesión no es válida o venció."
+        }), 401
+
+    datos = request.get_json(silent=True) or {}
+    codigo_curso = str(datos.get("curso") or "").strip().upper()
+
+    if not codigo_curso.startswith("CURSO="):
+        return jsonify({
+            "error": "El QR no contiene un código de curso válido."
+        }), 400
+
+    nombre_curso = codigo_curso.replace("CURSO=", "", 1).strip()
+
+    cursor = None
+
+    try:
+        cursor = mysql.connection.cursor()
+
+        # Verificar que el usuario sea Preceptor
+        cursor.execute("""
+            SELECT LOWER(r.nombre_rol)
+            FROM usuario u
+            INNER JOIN roles r ON u.rol_id = r.idINT
+            WHERE u.id = %s
+            LIMIT 1
+        """, (usuario_id,))
+
+        resultado_rol = cursor.fetchone()
+
+        if not resultado_rol or resultado_rol[0] != "preceptor":
+            return jsonify({
+                "error": "Solo los preceptores pueden registrar llegadas tarde."
+            }), 403
+
+        # Buscar el curso identificado por el QR
+        cursor.execute("""
+            SELECT idCursos, nombre_curso
+            FROM cursos
+            WHERE UPPER(nombre_curso) = %s
+            LIMIT 1
+        """, (nombre_curso,))
+
+        curso = cursor.fetchone()
+
+        if not curso:
+            return jsonify({
+                "error": "No existe el curso indicado en el QR."
+            }), 404
+
+        curso_id = curso[0]
+
+        # Guardar el escaneo con fecha y hora del servidor
+        cursor.execute("""
+            INSERT INTO llegadas_tarde_curso
+                (curso_id, fecha_hora, usuario_id)
+            VALUES (%s, NOW(), %s)
+        """, (curso_id, usuario_id))
+
+        mysql.connection.commit()
+
+        return jsonify({
+            "mensaje": "Llegada tarde registrada correctamente.",
+            "curso": curso[1],
+            "usuario_id": usuario_id
+        }), 201
+
+    except Exception as e:
+        mysql.connection.rollback()
+
+        print("ERROR AL REGISTRAR LLEGADA TARDE:", str(e), flush=True)
+
+        return jsonify({
+            "error": "No se pudo registrar la llegada tarde."
+        }), 500
+
+    finally:
+        if cursor:
+            cursor.close()
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))

@@ -1,0 +1,65 @@
+[1mdiff --git a/app.py b/app.py[m
+[1mindex 18579dc..037e07f 100644[m
+[1m--- a/app.py[m
+[1m+++ b/app.py[m
+[36m@@ -987,6 +987,7 @@[m [mdef login_google():[m
+         }), 500[m
+ [m
+ [m
+[32m+[m
+ @app.route("/login/google/movil", methods=["POST", "OPTIONS"])[m
+ def login_google_movil():[m
+     if request.method == "OPTIONS":[m
+[36m@@ -1021,12 +1022,19 @@[m [mdef login_google_movil():[m
+                 "error": "Google no pudo verificar tu correo."[m
+             }), 403[m
+ [m
+[31m-        if not google_email.endswith(DOMINIO_INSTITUCIONAL):[m
+[32m+[m[32m        # Excepción exclusiva para la cuenta Gmail de prueba.[m
+[32m+[m[32m        EMAIL_PRECEPTOR_PRUEBA = "pruebapreceptor@gmail.com"[m
+[32m+[m
+[32m+[m[32m        es_correo_institucional = google_email.endswith(DOMINIO_INSTITUCIONAL)[m
+[32m+[m[32m        es_correo_prueba = google_email == EMAIL_PRECEPTOR_PRUEBA[m
+[32m+[m
+[32m+[m[32m        if not es_correo_institucional and not es_correo_prueba:[m
+             return jsonify({[m
+[31m-                "error": "Debes utilizar un correo institucional (@sagradoalcal.edu.ar)."[m
+[32m+[m[32m                "error": "El correo no está autorizado para ingresar."[m
+             }), 403[m
+ [m
+         cursor = mysql.connection.cursor()[m
+[32m+[m
+         sql = """[m
+             SELECT[m
+                 u.id,[m
+[36m@@ -1042,6 +1050,7 @@[m [mdef login_google_movil():[m
+                OR LOWER(u.google_email) = LOWER(%s)[m
+             LIMIT 1[m
+         """[m
+[32m+[m
+         cursor.execute(sql, (google_email, google_email))[m
+         usuario = cursor.fetchone()[m
+         cursor.close()[m
+[36m@@ -1052,11 +1061,21 @@[m [mdef login_google_movil():[m
+             }), 403[m
+ [m
+         datos_usuario = preparar_respuesta_usuario(usuario)[m
+[31m-        if datos_usuario["rol"] not in ROLES_PERMITIDOS_SISTEMA:[m
+[32m+[m
+[32m+[m[32m        # Habilitar Preceptor en el inicio de sesión móvil.[m
+[32m+[m[32m        roles_permitidos_movil = set(ROLES_PERMITIDOS_SISTEMA) | {"preceptor"}[m
+[32m+[m
+[32m+[m[32m        if datos_usuario["rol"] not in roles_permitidos_movil:[m
+             return jsonify({[m
+                 "error": "Tu rol no está habilitado para ingresar."[m
+             }), 403[m
+ [m
+[32m+[m[32m        # La cuenta Gmail de prueba debe tener rol Preceptor.[m
+[32m+[m[32m        if es_correo_prueba and datos_usuario["rol"] != "preceptor":[m
+[32m+[m[32m            return jsonify({[m
+[32m+[m[32m                "error": "La cuenta de prueba debe tener el rol Preceptor."[m
+[32m+[m[32m            }), 403[m
+[32m+[m
+         return jsonify({[m
+             "mensaje": "Inicio de sesión en la aplicación móvil exitoso.",[m
+             "usuario": datos_usuario,[m
