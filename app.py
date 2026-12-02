@@ -379,96 +379,89 @@ def insertar_modalidad():
 @cross_origin()
 def insertar_asistencia():
 
+    cursor = None
+
     try:
+        # 1. Identificar al usuario mediante el token
+        usuario_id = obtener_usuario_del_token()
+
+        if not usuario_id:
+            return jsonify({
+                "error": "Sesión inválida o vencida. Volvé a iniciar sesión."
+            }), 401
+
+        # 2. Recibir los datos de la asistencia
         datos = request.get_json(force=True)
+
         fecha = datos.get("fecha")
         legajo_alumno = datos.get("id_alumno")
         tipo_asistencia = datos.get("opcionSeleccionada")
 
+        if not fecha or not legajo_alumno or not tipo_asistencia:
+            return jsonify({
+                "error": "Faltan datos para registrar la asistencia."
+            }), 400
+
         cursor = mysql.connection.cursor()
-        sql0= "Select idAlumno from alumno where legajo = %s"
+
+        # 3. Buscar el alumno por su legajo
+        sql0 = """
+            SELECT idAlumno
+            FROM alumno
+            WHERE legajo = %s
+        """
+
         cursor.execute(sql0, (legajo_alumno,))
         resultado = cursor.fetchone()
-        id_alumno = resultado[0]
-
-        print("fecha: ", fecha, flush=True)
-        print("legajo: ", legajo_alumno, flush=True)
-        print("tipo: ", tipo_asistencia, flush=True)
-        print("idalumno: ", id_alumno, flush=True)
-
-        RUTA_VOLUME = "/data"
-        NOMBRE_ARCHIVO = "debug_asistencia.txt"
-        ruta_completa = os.path.join(RUTA_VOLUME, NOMBRE_ARCHIVO)
-
-        os.makedirs(RUTA_VOLUME, exist_ok=True)
-
-        texto = (
-            f"Fecha: {fecha}, "
-            f"Datos recibidos: {datos}, "
-            f"Legajo: {legajo_alumno}, "
-            f"Legajo limpio: {id_alumno}, "
-            f"tipo asistencia: {tipo_asistencia}\n"
-        )
-
-        with open(ruta_completa, "a", encoding="utf-8") as f:
-            f.write(texto)
-
-        sql = "INSERT INTO asistencia(fecha, Alumno_idAlumno, tipo_asistencia_idtipo_asistencia) VALUES (%s, %s, %s)"
-        cursor.execute(sql, (fecha, id_alumno, tipo_asistencia))
-        mysql.connection.commit()
-        cursor.close()
-
-        return jsonify({"resultado": "Asistencia registrada correctamente"}), 201
-    except Exception as e:
-        return jsonify({"error": f"Error en el registro de asistencia: {str(e)}"}), 500
-
-
-@app.route("/traer_asistencias", methods=["GET"])
-@cross_origin()
-def listar_asistencias():
-    try:
-        sql = "SELECT idasistencia, fecha, estado, preceptor_idpreceptor, Alumno_idAlumno FROM Asistencia"
-        cursor = mysql.connection.cursor()
-        cursor.execute(sql)
-        resultado = cursor.fetchall()
-        cursor.close()
 
         if not resultado:
-            return jsonify([])
+            return jsonify({
+                "error": "No se encontró un alumno con ese legajo."
+            }), 404
 
-        asistencias = []
-        for i in resultado:
-            fecha_str = i[1].strftime('%Y-%m-%d %H:%M:%S') if hasattr(i[1], 'strftime') else str(i[1])
-            asistencias.append({
-                "id_asistencia": i[0],
-                "fecha": fecha_str,
-                "estado": i[2],
-                "id_preceptor": i[3],
-                "id_alumno": i[4]
-            })
+        id_alumno = resultado[0]
 
-        return jsonify(asistencias), 200
+        # 4. Registrar asistencia incluyendo al usuario autenticado
+        sql = """
+            INSERT INTO asistencia (
+                fecha,
+                Alumno_idAlumno,
+                tipo_asistencia_idtipo_asistencia,
+                usuario_id
+            )
+            VALUES (%s, %s, %s, %s)
+        """
+
+        cursor.execute(
+            sql,
+            (fecha, id_alumno, tipo_asistencia, usuario_id)
+        )
+
+        mysql.connection.commit()
+
+        print(
+            f"Asistencia registrada. Alumno: {id_alumno}, "
+            f"Usuario: {usuario_id}, Fecha: {fecha}",
+            flush=True
+        )
+
+        return jsonify({
+            "resultado": "Asistencia registrada correctamente",
+            "usuario_id": usuario_id
+        }), 201
+
     except Exception as e:
-        return jsonify({"error": f"Error al listar: {str(e)}"}), 500
+        mysql.connection.rollback()
 
-# ==============================================================================
-# SECCIÓN: ESTADÍSTICAS Y GRÁFICOS POR ALUMNO
-# ==============================================================================
+        print("ERROR EN NUEVA ASISTENCIA:", str(e), flush=True)
 
-@app.route("/traer_alumnos", methods=["GET"])
-@cross_origin()
-def traer_alumnos():
-    try:
-        cursor = mysql.connection.cursor()
-        cursor.execute("SELECT * FROM alumno")
-        columnas = [desc[0] for desc in cursor.description]
-        filas = cursor.fetchall()
-        cursor.close()
+        return jsonify({
+            "error": f"Error en el registro de asistencia: {str(e)}"
+        }), 500
 
-        alumnos = [dict(zip(columnas, fila)) for fila in filas]
-        return jsonify(alumnos), 200
-    except Exception as e:
-        return jsonify({"error": f"Error al traer alumnos: {str(e)}"}), 500
+    finally:
+        if cursor:
+            cursor.close()
 
 
 @app.route("/estadisticas_alumno/<int:id_alumno>", methods=["GET"])
