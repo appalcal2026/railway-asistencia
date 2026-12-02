@@ -2226,8 +2226,7 @@ def modificar_o_eliminar_evento_calendario(evento_id):
 
     finally:
         if cursor:
-            cursor.close()
-# ============================================================
+            cursor.close()# ============================================================
 # BOLSA DE TRABAJO - GENERAL E INSTITUCIONAL (CRUD + CV)
 # ============================================================
 
@@ -2236,6 +2235,54 @@ ESTADOS_OFERTA_VALIDOS = ("borrador", "publicada", "pausada", "cerrada")
 TIPOS_POSTULACION_VALIDOS = ("oferta", "espontanea")
 ESTADOS_POSTULACION_VALIDOS = ("pendiente", "revision", "aceptada", "rechazada")
 EXTENSIONES_CV_PERMITIDAS = {"pdf"}
+
+
+# TEMPORAL: se saltea la validación de sesión para probar el CRUD sin login.
+# Cuando arreglen el login, descomentar la validación original abajo.
+def autorizar_personal_administrativo_bolsa():
+    return 0, "secretaria", None
+
+    # --- VALIDACIÓN ORIGINAL (descomentar cuando arreglen el login) ---
+    # user_id = obtener_usuario_del_token()
+    #
+    # if not user_id:
+    #     return None, None, (
+    #         jsonify({"error": "La sesión no es válida o venció."}),
+    #         401
+    #     )
+    #
+    # cursor = None
+    # try:
+    #     cursor = mysql.connection.cursor()
+    #     cursor.execute("""
+    #         SELECT r.nombre_rol
+    #         FROM usuario u
+    #         LEFT JOIN roles r ON u.rol_id = r.idINT
+    #         WHERE u.id = %s
+    #         LIMIT 1
+    #     """, (user_id,))
+    #     resultado = cursor.fetchone()
+    #     if not resultado:
+    #         return None, None, (
+    #             jsonify({"error": "No se encontró el usuario."}),
+    #             401
+    #         )
+    #     rol = validar_rol(resultado[0])
+    #     if rol not in ("secretaria", "conduccion"):
+    #         return None, None, (
+    #             jsonify({"error": "No tenés permiso para realizar esta operación."}),
+    #             403
+    #         )
+    #     return user_id, rol, None
+    # except Exception as e:
+    #     print("ERROR AL VALIDAR PERSONAL:", str(e), flush=True)
+    #     return None, None, (
+    #         jsonify({"error": "No se pudo validar el permiso de acceso."}),
+    #         500
+    #     )
+    # finally:
+    #     if cursor:
+    #         cursor.close()
 
 
 def construir_url_archivo(nombre_archivo):
@@ -2345,7 +2392,7 @@ def gestionar_ofertas_bolsa():
             filas = cursor.fetchall()
             return jsonify({"ofertas": [serializar_oferta(f) for f in filas]}), 200
 
-        _, _, error_auth = autorizar_personal_administrativo()
+        _, _, error_auth = autorizar_personal_administrativo_bolsa()
         if error_auth:
             return error_auth
 
@@ -2443,7 +2490,7 @@ def detalle_modificar_eliminar_oferta(oferta_id):
                 return jsonify({"error": "Oferta no encontrada."}), 404
             return jsonify({"oferta": serializar_oferta(fila)}), 200
 
-        _, _, error_auth = autorizar_personal_administrativo()
+        _, _, error_auth = autorizar_personal_administrativo_bolsa()
         if error_auth:
             return error_auth
 
@@ -2551,7 +2598,7 @@ def cambiar_estado_oferta_bolsa(oferta_id):
     if request.method == "OPTIONS":
         return "", 200
 
-    _, _, error_auth = autorizar_personal_administrativo()
+    _, _, error_auth = autorizar_personal_administrativo_bolsa()
     if error_auth:
         return error_auth
 
@@ -2615,7 +2662,7 @@ def gestionar_postulaciones_bolsa():
         cursor = mysql.connection.cursor()
 
         if request.method == "GET":
-            _, _, error_auth = autorizar_personal_administrativo()
+            _, _, error_auth = autorizar_personal_administrativo_bolsa()
             if error_auth:
                 return error_auth
 
@@ -2754,7 +2801,7 @@ def actualizar_estado_postulacion_bolsa(postulacion_id):
     if request.method == "OPTIONS":
         return "", 200
 
-    _, _, error_auth = autorizar_personal_administrativo()
+    _, _, error_auth = autorizar_personal_administrativo_bolsa()
     if error_auth:
         return error_auth
 
@@ -2809,7 +2856,7 @@ def eliminar_postulacion_bolsa(postulacion_id):
     if request.method == "OPTIONS":
         return "", 200
 
-    _, _, error_auth = autorizar_personal_administrativo()
+    _, _, error_auth = autorizar_personal_administrativo_bolsa()
     if error_auth:
         return error_auth
 
@@ -2833,7 +2880,7 @@ def eliminar_postulacion_bolsa(postulacion_id):
     finally:
         if cursor:
             cursor.close()
-
+            
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port)

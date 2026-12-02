@@ -211,21 +211,20 @@ DELETE {{baseUrl}}/api/calendario/1
 Accept: application/json
 
 ### ==========================================
-### BOLSA DE TRABAJO - SAGRADO ALCAL
+### BOLSA DE TRABAJO - SAGRADO ALCAL (PRUEBAS)
 ### ==========================================
 
-### 1. Listar ofertas publicadas - Bolsa Institucional (docente / personal del colegio)
+### 1. Listar ofertas publicadas - Bolsa Institucional
 GET {{URL}}/api/bolsa/ofertas?tipo_bolsa=institucional&solo_publicadas=true
 Accept: application/json
 
-### 2. Listar ofertas publicadas - Bolsa General (trabajo externo)
+### 2. Listar ofertas publicadas - Bolsa General
 GET {{URL}}/api/bolsa/ofertas?tipo_bolsa=general&solo_publicadas=true
 Accept: application/json
 
-### 3. Crear oferta institucional (requiere sesión de Secretaría o Conducción)
+### 3. Crear oferta institucional
 POST {{URL}}/api/bolsa/ofertas
 Content-Type: application/json
-Authorization: Bearer TU_TOKEN_AQUI
 
 {
   "tipo_bolsa": "institucional",
@@ -242,10 +241,9 @@ Authorization: Bearer TU_TOKEN_AQUI
   "fecha_cierre": "2026-12-20"
 }
 
-### 4. Crear oferta general (trabajo externo)
+### 4. Crear oferta general
 POST {{URL}}/api/bolsa/ofertas
 Content-Type: application/json
-Authorization: Bearer TU_TOKEN_AQUI
 
 {
   "tipo_bolsa": "general",
@@ -259,14 +257,13 @@ Authorization: Bearer TU_TOKEN_AQUI
   "estado": "publicada"
 }
 
-### 5. Ver detalle de una oferta por ID
+### 5. Ver detalle de una oferta por ID (cambiá 1 por el id real)
 GET {{URL}}/api/bolsa/ofertas/1
 Accept: application/json
 
-### 6. Editar oferta completa (PUT)
+### 6. Editar oferta completa (cambiá 1 por el id real)
 PUT {{URL}}/api/bolsa/ofertas/1
 Content-Type: application/json
-Authorization: Bearer TU_TOKEN_AQUI
 
 {
   "titulo": "Profesor/a de Matemática - Titularidad / Suplencia",
@@ -274,16 +271,15 @@ Authorization: Bearer TU_TOKEN_AQUI
   "estado": "publicada"
 }
 
-### 7. Cambiar estado de oferta (PATCH: borrador | publicada | pausada | cerrada)
+### 7. Cambiar estado de oferta (cambiá 1 por el id real)
 PATCH {{URL}}/api/bolsa/ofertas/1/estado
 Content-Type: application/json
-Authorization: Bearer TU_TOKEN_AQUI
 
 {
   "estado": "pausada"
 }
 
-### 8. Enviar postulación a oferta (JSON con cv_url)
+### 8. Enviar postulación a oferta (cambiá oferta_id por el id real de oferta)
 POST {{URL}}/api/bolsa/postulaciones
 Content-Type: application/json
 
@@ -301,7 +297,7 @@ Content-Type: application/json
   "cv_url": "https://ejemplo.com/cvs/lucia-gomez.pdf"
 }
 
-### 9. Enviar postulación espontánea (sin oferta_id)
+### 9. Enviar postulación espontánea
 POST {{URL}}/api/bolsa/postulaciones
 Content-Type: application/json
 
@@ -321,21 +317,18 @@ Content-Type: application/json
 
 ### 10. Listar postulaciones en panel administrativo
 GET {{URL}}/api/bolsa/postulaciones?tipo_bolsa=institucional
-Authorization: Bearer TU_TOKEN_AQUI
+Accept: application/json
 
-### 11. Cambiar estado de postulación (pendiente | revision | aceptada | rechazada)
+### 11. Cambiar estado de postulación (cambiá 1 por el id real)
 PATCH {{URL}}/api/bolsa/postulaciones/1/estado
 Content-Type: application/json
-Authorization: Bearer TU_TOKEN_AQUI
 
 {
   "estado": "revision"
 }
 
-### 12. Eliminar postulación y oferta
+### 12. Eliminar postulación y oferta de prueba (cambiá 1 por los ids reales)
 DELETE {{URL}}/api/bolsa/postulaciones/1
-Authorization: Bearer TU_TOKEN_AQUI
 
 ###
 DELETE {{URL}}/api/bolsa/ofertas/1
-Authorization: Bearer TU_TOKEN_AQUI
