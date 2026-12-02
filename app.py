@@ -891,6 +891,9 @@ def iniciar_sesion():
 
         datos_usuario = preparar_respuesta_usuario(usuario)
 
+        print("DIAGNOSTICO LOGIN MOVIL - ROL BD:", repr(usuario[6]), flush=True)
+        print("DIAGNOSTICO LOGIN MOVIL - ROL NORMALIZADO:", repr(datos_usuario["rol"]), flush=True)
+
         if datos_usuario["rol"] not in ROLES_PERMITIDOS_SISTEMA:
             return jsonify({
                 "error": "Tu cuenta no tiene un rol habilitado."
