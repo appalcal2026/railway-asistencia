@@ -1,6 +1,5 @@
 @URL = https://railway-asistencia-production.up.railway.app
-@token = PEGA_AQUI_EL_TOKEN_DEL_LOGIN
-
+@token =15134193ac27441f8a7d132eb20d48ea
 ### ==========================================
 ### 0. LOGIN, SESIONES Y EXALUMNOS
 ### ==========================================
