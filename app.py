@@ -206,13 +206,13 @@ def autorizar_seguimiento_egresados():
 
 
 def preparar_respuesta_usuario(usuario):
-
     return {
         "id": usuario[0],
         "nombre": usuario[1],
         "apellido": usuario[2],
         "email": usuario[3],
-        "rol": validar_rol(usuario[6])
+        "rol": validar_rol(usuario[6]),
+        "token": crear_token_sesion(usuario[0])
     }
 
 
