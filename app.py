@@ -380,15 +380,21 @@ def insertar_modalidad():
 @app.route("/nueva_asistencia", methods=["POST"])
 @cross_origin()
 def insertar_asistencia():
+
     cursor = None
+
     try:
+        # 1. Identificar al usuario mediante el token
         usuario_id = obtener_usuario_del_token()
+
         if not usuario_id:
             return jsonify({
                 "error": "Sesión inválida o vencida. Volvé a iniciar sesión."
             }), 401
 
+        # 2. Recibir los datos de la asistencia
         datos = request.get_json(force=True)
+
         fecha = datos.get("fecha")
         legajo_alumno = datos.get("id_alumno")
         tipo_asistencia = datos.get("opcionSeleccionada")
@@ -399,11 +405,14 @@ def insertar_asistencia():
             }), 400
 
         cursor = mysql.connection.cursor()
+
+        # 3. Buscar el alumno por su legajo
         sql0 = """
             SELECT idAlumno
             FROM alumno
             WHERE legajo = %s
         """
+
         cursor.execute(sql0, (legajo_alumno,))
         resultado = cursor.fetchone()
 
@@ -414,6 +423,7 @@ def insertar_asistencia():
 
         id_alumno = resultado[0]
 
+        # 4. Registrar asistencia incluyendo al usuario autenticado
         sql = """
             INSERT INTO asistencia (
                 fecha,
@@ -423,8 +433,19 @@ def insertar_asistencia():
             )
             VALUES (%s, %s, %s, %s)
         """
-        cursor.execute(sql, (fecha, id_alumno, tipo_asistencia, usuario_id))
+
+        cursor.execute(
+            sql,
+            (fecha, id_alumno, tipo_asistencia, usuario_id)
+        )
+
         mysql.connection.commit()
+
+        print(
+            f"Asistencia registrada. Alumno: {id_alumno}, "
+            f"Usuario: {usuario_id}, Fecha: {fecha}",
+            flush=True
+        )
 
         return jsonify({
             "resultado": "Asistencia registrada correctamente",
@@ -433,7 +454,9 @@ def insertar_asistencia():
 
     except Exception as e:
         mysql.connection.rollback()
+
         print("ERROR EN NUEVA ASISTENCIA:", str(e), flush=True)
+
         return jsonify({
             "error": f"Error en el registro de asistencia: {str(e)}"
         }), 500
