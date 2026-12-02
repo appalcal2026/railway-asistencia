@@ -3408,6 +3408,83 @@ def registrar_llegada_tarde_curso():
         if cursor:
             cursor.close()
 
+    
+@app.route("/api/llegadas-tarde-curso/listar", methods=["GET"])
+@cross_origin()
+def listar_llegadas_tarde_curso():
+
+    usuario_id = obtener_usuario_del_token()
+
+    if not usuario_id:
+        return jsonify({
+            "error": "La sesión no es válida o venció."
+        }), 401
+
+    cursor = None
+
+    try:
+        cursor = mysql.connection.cursor()
+
+        # Verificar que el usuario sea Preceptor
+        cursor.execute("""
+            SELECT LOWER(r.nombre_rol)
+            FROM usuario u
+            INNER JOIN roles r ON u.rol_id = r.idINT
+            WHERE u.id = %s
+            LIMIT 1
+        """, (usuario_id,))
+
+        resultado_rol = cursor.fetchone()
+
+        if not resultado_rol or resultado_rol[0] != "preceptor":
+            return jsonify({
+                "error": "No tenés permiso para consultar estos registros."
+            }), 403
+
+        cursor.execute("""
+            SELECT
+                l.id,
+                c.nombre_curso,
+                l.fecha_hora,
+                u.nombre,
+                u.apellido
+            FROM llegadas_tarde_curso l
+            INNER JOIN cursos c
+                ON l.curso_id = c.idCursos
+            INNER JOIN usuario u
+                ON l.usuario_id = u.id
+            ORDER BY l.fecha_hora DESC
+        """)
+
+        registros = cursor.fetchall()
+
+        resultado = []
+
+        for registro in registros:
+            resultado.append({
+                "id": registro[0],
+                "curso": registro[1],
+                "fecha_hora": str(registro[2]),
+                "preceptor": (
+                    f"{registro[3] or ''} {registro[4] or ''}"
+                ).strip()
+            })
+
+        return jsonify({
+            "registros": resultado
+        }), 200
+
+    except Exception as e:
+        print("ERROR AL LISTAR LLEGADAS TARDE:", str(e), flush=True)
+
+        return jsonify({
+            "error": "No se pudieron consultar las llegadas tarde."
+        }), 500
+
+    finally:
+        if cursor:
+            cursor.close()
+
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port)
