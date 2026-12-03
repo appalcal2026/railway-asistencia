@@ -13,8 +13,6 @@ from datetime import date, datetime, timedelta
 import os
 import uuid
 import mysql.connector
-import mysql.connector
-from groq import Groq
 
 
 def get_db_connection():
@@ -2312,7 +2310,7 @@ def modificar_o_eliminar_evento_calendario(evento_id):
 TIPOS_BOLSA_VALIDOS = ("general", "institucional")
 ESTADOS_OFERTA_VALIDOS = ("borrador", "publicada", "pausada", "cerrada")
 TIPOS_POSTULACION_VALIDOS = ("oferta", "espontanea")
-ESTADOS_POSTULACION_VALIDOS = ("pendiente", "revision", "aceptada", "rechazada")
+ESTADOS_POSTULACION_VALIDOS = ("pendiente", "revision", "rechazada")
 
 
 def guardar_cv_archivo(archivo):
@@ -2831,7 +2829,7 @@ def actualizar_estado_postulacion_bolsa(postulacion_id):
     datos = request.get_json(silent=True) or {}
     nuevo_estado = str(datos.get("estado") or "").strip().lower()
     if nuevo_estado not in ESTADOS_POSTULACION_VALIDOS:
-        return jsonify({"error": "Estado inválido. Use: pendiente, revision, aceptada o rechazada."}), 400
+        return jsonify({"error": "Estado inválido. Use: pendiente, revision o rechazada."}), 400
 
     cursor = None
     try:
