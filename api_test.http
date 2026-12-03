@@ -1,5 +1,5 @@
 @URL = https://railway-asistencia-production.up.railway.app
-@token = eyJ1c2VyX2lkIjo2LCJqdGkiOiIzZDNmNzdmNzBiNjk0YjI5YTM0NzdkZjQ1MTFmMjQ4YyJ9.axByKw.Abgb9am784OQIsrzVd0mJckF5fo
+@token = eyJ1c2VyX2lkIjo2LCJqdGkiOiI4YzQ5YTQ5NTJkNTA0YzAxOTE2ZTI4YWFkZDZiMmNmNCJ9.axGV4Q.3OMDXtbsG3m6gS6w86ol_8fufNI
 ### ==========================================
 ### 0. LOGIN, SESIONES, PERFIL Y EXALUMNOS
 ### ==========================================
@@ -323,12 +323,17 @@ Content-Type: application/json
   "cv_url": "https://ejemplo.com/cvs/martin-perez.pdf"
 }
 
-### Listar postulaciones en panel administrativo (requiere token admin)
+### Listar postulaciones en panel administrativo - Bolsa Institucional (requiere token admin)
 GET {{URL}}/api/bolsa/postulaciones?tipo_bolsa=institucional
 Authorization: Bearer {{token}}
 Accept: application/json
 
-### Cambiar estado de postulación (cambiá 1 por el id real)
+### Listar postulaciones en panel administrativo - Bolsa General (requiere token admin)
+GET {{URL}}/api/bolsa/postulaciones?tipo_bolsa=general
+Authorization: Bearer {{token}}
+Accept: application/json
+
+### Guardar postulación -> pasa a "revision" (cambiá 1 por el id real)
 PATCH {{URL}}/api/bolsa/postulaciones/1/estado
 Authorization: Bearer {{token}}
 Content-Type: application/json
@@ -337,10 +342,19 @@ Content-Type: application/json
   "estado": "revision"
 }
 
-### Eliminar postulación y oferta de prueba (cambiá 1 por los ids reales)
+### Rechazar postulación -> pasa a "rechazada" (cambiá 1 por el id real)
+PATCH {{URL}}/api/bolsa/postulaciones/1/estado
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "estado": "rechazada"
+}
+
+### Eliminar postulación de prueba (cambiá 1 por el id real)
 DELETE {{URL}}/api/bolsa/postulaciones/1
 Authorization: Bearer {{token}}
 
-###
+### Eliminar oferta de prueba (cambiá 1 por el id real)
 DELETE {{URL}}/api/bolsa/ofertas/1
 Authorization: Bearer {{token}}

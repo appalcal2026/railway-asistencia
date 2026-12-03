@@ -15,8 +15,6 @@ import uuid
 import json
 import unicodedata
 import mysql.connector
-import mysql.connector
-from groq import Groq
 
 
 def get_db_connection():
@@ -1601,7 +1599,7 @@ def guardar_materias_pendientes():
         cursor.execute("""
             SELECT idMaterias
             FROM materias
-            WHERE LOWER(TRIM(orientacion)) = LOWER(TRIM(%s))
+            WHERE LOWER(TRIM(m.orientacion)) = LOWER(TRIM(%s))
               AND curso IS NOT NULL
         """, (orientacion,))
         ids_permitidos = {int(fila[0]) for fila in cursor.fetchall()}
@@ -2314,7 +2312,7 @@ def modificar_o_eliminar_evento_calendario(evento_id):
 TIPOS_BOLSA_VALIDOS = ("general", "institucional")
 ESTADOS_OFERTA_VALIDOS = ("borrador", "publicada", "pausada", "cerrada")
 TIPOS_POSTULACION_VALIDOS = ("oferta", "espontanea")
-ESTADOS_POSTULACION_VALIDOS = ("pendiente", "revision", "aceptada", "rechazada")
+ESTADOS_POSTULACION_VALIDOS = ("pendiente", "revision", "rechazada")
 
 
 def guardar_cv_archivo(archivo):
@@ -2833,7 +2831,7 @@ def actualizar_estado_postulacion_bolsa(postulacion_id):
     datos = request.get_json(silent=True) or {}
     nuevo_estado = str(datos.get("estado") or "").strip().lower()
     if nuevo_estado not in ESTADOS_POSTULACION_VALIDOS:
-        return jsonify({"error": "Estado inválido. Use: pendiente, revision, aceptada o rechazada."}), 400
+        return jsonify({"error": "Estado inválido. Use: pendiente, revision o rechazada."}), 400
 
     cursor = None
     try:
@@ -2888,11 +2886,24 @@ def eliminar_postulacion_bolsa(postulacion_id):
     cursor = None
     try:
         cursor = mysql.connection.cursor()
+        cursor.execute("SELECT cv_url FROM postulaciones_trabajo WHERE id = %s", (postulacion_id,))
+        fila = cursor.fetchone()
+        if not fila:
+            return jsonify({"error": "Postulación no encontrada."}), 404
+
+        cv_url = str(fila[0] or "").strip()
         cursor.execute("DELETE FROM postulaciones_trabajo WHERE id = %s", (postulacion_id,))
         mysql.connection.commit()
 
-        if cursor.rowcount == 0:
-            return jsonify({"error": "Postulación no encontrada."}), 404
+        if "/uploads/" in cv_url:
+            nombre_archivo = secure_filename(cv_url.split("/uploads/", 1)[1])
+            if nombre_archivo:
+                ruta_cv = os.path.join(UPLOAD_FOLDER, nombre_archivo)
+                if os.path.isfile(ruta_cv):
+                    try:
+                        os.remove(ruta_cv)
+                    except OSError:
+                        pass
 
         return jsonify({"mensaje": "Postulación eliminada correctamente."}), 200
 
