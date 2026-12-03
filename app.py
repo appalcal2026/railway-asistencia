@@ -1597,7 +1597,7 @@ def guardar_materias_pendientes():
         cursor.execute("""
             SELECT idMaterias
             FROM materias
-            WHERE LOWER(TRIM(orientacion)) = LOWER(TRIM(%s))
+            WHERE LOWER(TRIM(m.orientacion)) = LOWER(TRIM(%s))
               AND curso IS NOT NULL
         """, (orientacion,))
         ids_permitidos = {int(fila[0]) for fila in cursor.fetchall()}
@@ -2884,11 +2884,24 @@ def eliminar_postulacion_bolsa(postulacion_id):
     cursor = None
     try:
         cursor = mysql.connection.cursor()
+        cursor.execute("SELECT cv_url FROM postulaciones_trabajo WHERE id = %s", (postulacion_id,))
+        fila = cursor.fetchone()
+        if not fila:
+            return jsonify({"error": "Postulación no encontrada."}), 404
+
+        cv_url = str(fila[0] or "").strip()
         cursor.execute("DELETE FROM postulaciones_trabajo WHERE id = %s", (postulacion_id,))
         mysql.connection.commit()
 
-        if cursor.rowcount == 0:
-            return jsonify({"error": "Postulación no encontrada."}), 404
+        if "/uploads/" in cv_url:
+            nombre_archivo = secure_filename(cv_url.split("/uploads/", 1)[1])
+            if nombre_archivo:
+                ruta_cv = os.path.join(UPLOAD_FOLDER, nombre_archivo)
+                if os.path.isfile(ruta_cv):
+                    try:
+                        os.remove(ruta_cv)
+                    except OSError:
+                        pass
 
         return jsonify({"mensaje": "Postulación eliminada correctamente."}), 200
 
