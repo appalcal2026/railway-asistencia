@@ -3535,6 +3535,80 @@ def listar_sesiones_y_exalumnos():
         if cursor:
             cursor.close()
 
+def preparar_contexto(datos):
+    etiquetas = {
+        "titulo": "Título",
+        "descripcion": "Descripción",
+        "fecha_creada": "Fecha de publicación",
+        "fecha": "Fecha",
+        "hora_inicio": "Hora de inicio",
+        "hora_fin": "Hora de finalización",
+        "nombre_curso": "Curso",
+        "nombre_modalidad": "Modalidad",
+        "materia": "Materia",
+        "sigla": "Sigla",
+        "curso": "Curso",
+        "orientacion": "Orientación",
+        "categoria": "Categoría",
+        "empresa": "Empresa",
+        "requisitos": "Requisitos",
+        "ubicacion": "Ubicación",
+        "modalidad": "Modalidad",
+        "jornada": "Jornada",
+        "email_contacto": "Contacto",
+        "fecha_publicacion": "Fecha de publicación",
+        "fecha_cierre": "Fecha de cierre"
+    }
+
+    secciones = {
+        "novedades": "NOVEDADES INSTITUCIONALES",
+        "calendario": "CALENDARIO INSTITUCIONAL",
+        "cursos": "CURSOS Y MODALIDADES",
+        "materias": "MATERIAS",
+        "ofertas_laborales": "OFERTAS LABORALES"
+    }
+
+    resultado = []
+
+    for seccion, registros in datos.items():
+        if not registros:
+            continue
+
+        resultado.append(
+            f"\n{secciones.get(seccion, seccion.upper())}:"
+        )
+
+        for registro in registros:
+            campos = []
+
+            for campo, valor in registro.items():
+
+                # No mostrar identificadores internos
+                if (
+                    campo.lower() == "id"
+                    or campo.lower().startswith("id_")
+                    or campo.lower().endswith("_id")
+                ):
+                    continue
+
+                if valor is None or str(valor).strip() == "":
+                    continue
+
+                nombre = etiquetas.get(
+                    campo,
+                    campo.replace("_", " ").capitalize()
+                )
+
+                campos.append(f"{nombre}: {valor}")
+
+            if campos:
+                resultado.append("- " + ". ".join(campos))
+
+    if not resultado:
+        return "No se encontró información institucional disponible."
+
+    return "\n".join(resultado)
+
 def obtener_datos_publicos(temas):
     cursor = mysql.connection.cursor()
 
@@ -3720,12 +3794,7 @@ def asistente_publico():
             return jsonify({
                 "error": "El asistente no está configurado correctamente."
             }), 503
-
-        contexto = json.dumps(
-            datos,
-            ensure_ascii=False,
-            default=str
-        )
+        contexto = preparar_contexto(datos)
 
         respuesta = cliente.chat.completions.create(
             model=os.getenv(
