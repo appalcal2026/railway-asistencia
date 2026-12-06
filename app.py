@@ -3810,6 +3810,26 @@ def asistente_publico():
                 if detalle not in materias_por_curso[nombre_curso]:
                     materias_por_curso[nombre_curso].append(detalle)
 
+            curso_solicitado = next(
+                (
+                    curso
+                    for curso in materias_por_curso
+                    if normalizar_texto(curso) in texto_pregunta
+                ),
+                None
+            )
+
+            if curso_solicitado:
+                lista = materias_por_curso[curso_solicitado]
+
+                return jsonify({
+                    "respuesta": (
+                        f"Las materias de {curso_solicitado} son: "
+                        + ", ".join(lista) + "."
+                    )
+                }), 200
+
+
             if not materias_por_curso:
                 respuesta_materias = (
                     "En este momento no tengo información "
