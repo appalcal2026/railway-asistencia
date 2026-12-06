@@ -3613,7 +3613,7 @@ def obtener_datos_publicos(temas):
                 FROM materias m
                 INNER JOIN materias_cursos mc
                     ON m.idMaterias = mc.materias_idMaterias
-                INNER JOIN cursos c
+                INNER JOIN cursos cs
                     ON mc.cursos_idCursos = c.idCursos
                 ORDER BY c.nombre_curso, m.Materiascol
             """)
@@ -3741,6 +3741,7 @@ def asistente_publico():
 
         datos = obtener_datos_publicos(temas)
         
+        
         texto_pregunta = normalizar_texto(pregunta)
 
         if "modalidad" in texto_pregunta or "turno" in texto_pregunta:
@@ -3775,6 +3776,61 @@ def asistente_publico():
             return jsonify({
                 "respuesta": " ".join(respuestas)
             }), 200
+
+        if "materias" in temas:
+            materias = datos.get("materias", [])
+            materias_por_curso = {}
+
+            for registro in materias:
+                nombre_curso = (
+                    registro.get("nombre_curso") or ""
+                ).strip()
+
+                nombre_materia = (
+                    registro.get("materia") or ""
+                ).strip()
+
+                sigla = (
+                    registro.get("sigla") or ""
+                ).strip()
+
+                if not nombre_curso or not nombre_materia:
+                    continue
+
+                if nombre_curso not in materias_por_curso:
+                    materias_por_curso[nombre_curso] = []
+
+                detalle = nombre_materia
+
+                if sigla:
+                    detalle += f" ({sigla})"
+
+                if detalle not in materias_por_curso[nombre_curso]:
+                    materias_por_curso[nombre_curso].append(detalle)
+
+            if not materias_por_curso:
+                respuesta_materias = (
+                    "En este momento no tengo información "
+                    "sobre las materias."
+                )
+            else:
+                respuestas = [
+                    "Estas son las materias de cada curso:"
+                ]
+
+                for curso, lista_materias in materias_por_curso.items():
+                    respuestas.append(
+                        f"\n**{curso}:** " +
+                        ", ".join(lista_materias)
+                    )
+
+                respuesta_materias = "\n".join(respuestas)
+
+            return jsonify({
+                "respuesta": respuesta_materias
+            }), 200
+
+        
         try:
             cliente = obtener_cliente_groq()
         except ValueError:
