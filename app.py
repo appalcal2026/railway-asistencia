@@ -3602,8 +3602,8 @@ def obtener_datos_publicos(temas):
                 ORDER BY nombre_curso
             """)
             
-        if "materias" in temas:
-            datos["materias"] = consultar("""
+            if "materias" in temas:
+             datos["materias"] = consultar("""
                 SELECT
                     m.Materiascol AS materia,
                     m.Materiascol1 AS sigla,
@@ -3613,7 +3613,7 @@ def obtener_datos_publicos(temas):
                 FROM materias m
                 INNER JOIN materias_cursos mc
                     ON m.idMaterias = mc.materias_idMaterias
-                INNER JOIN cursos cs
+                INNER JOIN cursos c
                     ON mc.cursos_idCursos = c.idCursos
                 ORDER BY c.nombre_curso, m.Materiascol
             """)
