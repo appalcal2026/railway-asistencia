@@ -3535,6 +3535,32 @@ def listar_sesiones_y_exalumnos():
         if cursor:
             cursor.close()
 
+
+def preparar_contexto(datos):
+    secciones = []
+
+    nombres = {
+        "novedades": "Novedades institucionales",
+        "calendario": "Eventos del calendario",
+        "cursos": "Cursos del colegio",
+        "materias": "Materias disponibles",
+        "ofertas_laborales": "Ofertas laborales"
+    }
+
+    for clave, registros in datos.items():
+        secciones.append(nombres.get(clave, clave) + ":")
+
+        for registro in registros:
+            for campo, valor in registro.items():
+                if valor is not None and str(valor).strip():
+                    secciones.append(
+                        campo.replace("_", " ").capitalize() +
+                        ": " + str(valor)
+                    )
+
+    return "\n".join(secciones)
+
+
 def obtener_datos_publicos(temas):
     cursor = mysql.connection.cursor()
 
@@ -3568,11 +3594,12 @@ def obtener_datos_publicos(temas):
 
         if "cursos" in temas:
             datos["cursos"] = consultar("""
-                SELECT c.nombre_curso, mo.nombre_modalidad
-                FROM cursos c
-                LEFT JOIN modalidad mo
-                    ON c.modalidad_idmodalidad = mo.idmodalidad
-                ORDER BY c.nombre_curso
+                SELECT
+                    nombre_curso,
+                    'Presencial' AS modalidad,
+                    'Mañana' AS turno
+                FROM cursos
+                ORDER BY nombre_curso
             """)
 
         if "materias" in temas:
@@ -3713,7 +3740,41 @@ def asistente_publico():
             }), 200
 
         datos = obtener_datos_publicos(temas)
+        
+        texto_pregunta = normalizar_texto(pregunta)
 
+        if "modalidad" in texto_pregunta or "turno" in texto_pregunta:
+            cursos = datos.get("cursos", [])
+
+            modalidades = sorted({
+                curso["modalidad"]
+                for curso in cursos
+                if curso.get("modalidad")
+            })
+
+            turnos = sorted({
+                curso["turno"]
+                for curso in cursos
+                if curso.get("turno")
+            })
+
+            respuestas = []
+
+            if "modalidad" in texto_pregunta:
+                respuestas.append(
+                    "La modalidad del colegio es: "
+                    + ", ".join(modalidades) + "."
+                )
+
+            if "turno" in texto_pregunta:
+                respuestas.append(
+                    "El turno del colegio es: "
+                    + ", ".join(turnos) + "."
+                )
+
+            return jsonify({
+                "respuesta": " ".join(respuestas)
+            }), 200
         try:
             cliente = obtener_cliente_groq()
         except ValueError:
@@ -3721,11 +3782,7 @@ def asistente_publico():
                 "error": "El asistente no está configurado correctamente."
             }), 503
 
-        contexto = json.dumps(
-            datos,
-            ensure_ascii=False,
-            default=str
-        )
+        contexto = preparar_contexto (datos)
 
         respuesta = cliente.chat.completions.create(
             model=os.getenv(
