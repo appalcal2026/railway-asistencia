@@ -3592,6 +3592,7 @@ def obtener_datos_publicos(temas):
                 LIMIT 20
             """)
 
+        
         if "cursos" in temas:
             datos["cursos"] = consultar("""
                 SELECT
@@ -3601,9 +3602,9 @@ def obtener_datos_publicos(temas):
                 FROM cursos
                 ORDER BY nombre_curso
             """)
-            
-            if "materias" in temas:
-             datos["materias"] = consultar("""
+
+        if "materias" in temas:
+            datos["materias"] = consultar("""
                 SELECT
                     m.Materiascol AS materia,
                     m.Materiascol1 AS sigla,
@@ -3617,6 +3618,7 @@ def obtener_datos_publicos(temas):
                     ON mc.cursos_idCursos = c.idCursos
                 ORDER BY c.nombre_curso, m.Materiascol
             """)
+
 
         if "ofertas" in temas:
             datos["ofertas_laborales"] = consultar("""
