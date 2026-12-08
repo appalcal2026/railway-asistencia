@@ -362,12 +362,14 @@ def autorizar_personal_administrativo_bolsa():
 
 def preparar_respuesta_usuario(usuario):
     token = crear_y_guardar_sesion(usuario[0])
+
     return {
         "id": usuario[0],
         "nombre": usuario[1],
         "apellido": usuario[2],
         "email": usuario[3],
         "rol": validar_rol(usuario[6]),
+        "idAlumno": usuario[7],
         "token": token
     }
 
@@ -734,7 +736,10 @@ def insertar_alumno():
 @cross_origin()
 def listar_alumnos():
     try:
-        sql = "SELECT idAlumno, nombre, apellido FROM alumno"
+        sql = """
+            SELECT idAlumno, nombre, apellido, legajo
+            FROM alumno
+        """
         cursor = mysql.connection.cursor()
         cursor.execute(sql)
         resultado = cursor.fetchall()
@@ -744,13 +749,56 @@ def listar_alumnos():
             return jsonify([]), 200
 
         alumnos = [
-            {"id": row[0], "nombre": row[1], "apellido": row[2]}
+            {
+                "id": row[0],
+                "nombre": row[1],
+                "apellido": row[2],
+                "legajo": row[3]
+            }
             for row in resultado
         ]
         return jsonify(alumnos), 200
 
     except Exception as e:
         return jsonify({"error": f"Error al obtener alumnos: {str(e)}"}), 500
+
+
+@app.route("/api/curso/<int:id_curso>/alumnos", methods=["GET"])
+@cross_origin()
+def listar_alumnos_curso(id_curso):
+    cursor = None
+    try:
+        sql = """
+            SELECT idAlumno, nombre, apellido, legajo
+            FROM alumno
+            WHERE Cursos_idCursos = %s
+            ORDER BY apellido, nombre
+        """
+        cursor = mysql.connection.cursor()
+        cursor.execute(sql, (id_curso,))
+        resultado = cursor.fetchall()
+
+        alumnos = [
+            {
+                "id": row[0],
+                "nombre": row[1],
+                "apellido": row[2],
+                "legajo": row[3]
+            }
+            for row in resultado
+        ]
+
+        return jsonify(alumnos), 200
+
+    except Exception as e:
+        print("ERROR AL OBTENER ALUMNOS DEL CURSO:", str(e), flush=True)
+        return jsonify({
+            "error": f"Error al obtener alumnos del curso: {str(e)}"
+        }), 500
+
+    finally:
+        if cursor:
+            cursor.close()
 
 
 @app.route('/nueva_notificacion', methods=['POST'])
@@ -1133,7 +1181,8 @@ def login_google_movil():
                 u.email,
                 u.contrasenia,
                 u.google_email,
-                r.nombre_rol
+                r.nombre_rol,
+                u.idAlumno
             FROM usuario u
             LEFT JOIN roles r ON u.rol_id = r.idINT
             WHERE LOWER(u.email) = LOWER(%s)
