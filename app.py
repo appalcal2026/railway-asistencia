@@ -503,6 +503,7 @@ def insertar_modalidad():
         return jsonify({"error": f"Error al guardar modalidad: {str(e)}"}), 500
 
 
+
 @app.route("/nueva_asistencia", methods=["POST"])
 @cross_origin()
 def insertar_asistencia():
@@ -525,12 +526,14 @@ def insertar_asistencia():
             }), 400
 
         cursor = mysql.connection.cursor()
-        sql0 = """
+
+        # Buscar el ID del alumno mediante su legajo
+        cursor.execute("""
             SELECT idAlumno
             FROM alumno
             WHERE legajo = %s
-        """
-        cursor.execute(sql0, (legajo_alumno,))
+        """, (legajo_alumno,))
+
         resultado = cursor.fetchone()
 
         if not resultado:
@@ -540,7 +543,24 @@ def insertar_asistencia():
 
         id_alumno = resultado[0]
 
-        sql = """
+        # Obtener el valor de falta del tipo de asistencia
+        cursor.execute("""
+            SELECT valor_falta
+            FROM tipo_asistencia
+            WHERE idtipo_asistencia = %s
+        """, (tipo_asistencia,))
+
+        resultado_tipo = cursor.fetchone()
+
+        if not resultado_tipo:
+            return jsonify({
+                "error": "El tipo de asistencia no existe."
+            }), 404
+
+        valor_falta = float(resultado_tipo[0])
+
+        # Registrar la asistencia
+        cursor.execute("""
             INSERT INTO asistencia (
                 fecha,
                 Alumno_idAlumno,
@@ -548,13 +568,74 @@ def insertar_asistencia():
                 usuario_id
             )
             VALUES (%s, %s, %s, %s)
-        """
-        cursor.execute(sql, (fecha, id_alumno, tipo_asistencia, usuario_id))
+        """, (fecha, id_alumno, tipo_asistencia, usuario_id))
+
+        # Si la situación suma faltas, crear una notificación
+        if valor_falta > 0:
+
+            cursor.execute("""
+                INSERT INTO notificacion (
+                    titulo, mensaje, fecha, Alumno_idAlumno
+                )
+                VALUES (%s, %s, %s, %s)
+            """, (
+                "Registro de inasistencia",
+                "Se registro una falta en tu asistencia.",
+                fecha,
+                id_alumno
+            ))
+
+            # Calcular el total acumulado de faltas
+            cursor.execute("""
+                SELECT COALESCE(SUM(t.valor_falta), 0)
+                FROM asistencia a
+                INNER JOIN tipo_asistencia t
+                    ON a.tipo_asistencia_idtipo_asistencia =
+                       t.idtipo_asistencia
+                WHERE a.Alumno_idAlumno = %s
+            """, (id_alumno,))
+
+            total_faltas = float(cursor.fetchone()[0])
+
+            # Avisos preventivos: 20, 25 y 29 faltas
+            for umbral in (20, 25, 29):
+                if total_faltas >= umbral:
+
+                    titulo = f"Aviso: {umbral} faltas"
+
+                    cursor.execute("""
+                        SELECT idnotificacion
+                        FROM notificacion
+                        WHERE Alumno_idAlumno = %s
+                          AND titulo = %s
+                        LIMIT 1
+                    """, (id_alumno, titulo))
+
+                    aviso_existente = cursor.fetchone()
+
+                    if not aviso_existente:
+                        mensaje = (
+                            f"Acumulaste {umbral} faltas. Limite: 30."
+                        )
+
+                        cursor.execute("""
+                            INSERT INTO notificacion (
+                                titulo, mensaje, fecha, Alumno_idAlumno
+                            )
+                            VALUES (%s, %s, %s, %s)
+                        """, (
+                            titulo,
+                            mensaje,
+                            fecha,
+                            id_alumno
+                        ))
+
         mysql.connection.commit()
 
         return jsonify({
             "resultado": "Asistencia registrada correctamente",
-            "usuario_id": usuario_id
+            "usuario_id": usuario_id,
+            "total_faltas": total_faltas if valor_falta > 0 else None
         }), 201
 
     except Exception as e:
