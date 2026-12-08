@@ -281,6 +281,7 @@ def validar_rol(rol):
         "director": "conduccion",
         "coordinador": "conduccion",
         "conduccion": "conduccion",
+        "preceptor": "preceptor",
     }
 
     return equivalencias.get(rol, "")
