@@ -260,7 +260,8 @@ def obtener_usuario_por_email(email):
             u.email,
             u.contrasenia,
             u.google_email,
-            r.nombre_rol
+            r.nombre_rol,
+            u.idAlumno
         FROM usuario u
         LEFT JOIN roles r ON u.rol_id = r.idINT
         WHERE LOWER(u.email) = LOWER(%s)
@@ -272,7 +273,6 @@ def obtener_usuario_por_email(email):
     cursor.close()
 
     return usuario
-
 
 def validar_rol(rol):
     rol = str(rol or "").strip().lower()
@@ -376,7 +376,7 @@ def preparar_respuesta_usuario(usuario):
         "apellido": usuario[2],
         "email": usuario[3],
         "rol": validar_rol(usuario[6]),
-        "idAlumno": usuario[7],
+        "idAlumno": usuario[7] if len(usuario) > 7 else None,
         "token": token
     }
 
