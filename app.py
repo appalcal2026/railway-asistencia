@@ -11,10 +11,19 @@ from groq import Groq
 
 from datetime import date, datetime, timedelta
 import os
+import re
 import uuid
 import json
 import unicodedata
 import mysql.connector
+
+try:
+    import firebase_admin
+    from firebase_admin import credentials, messaging
+except ImportError:
+    firebase_admin = None
+    credentials = None
+    messaging = None
 
 
 def get_db_connection():
@@ -86,6 +95,215 @@ def construir_url_archivo(nombre_archivo):
 def servir_imagen_novedad(nombre_archivo):
     nombre_seguro = secure_filename(nombre_archivo)
     return send_from_directory(UPLOAD_FOLDER, nombre_seguro)
+
+
+# ============================================================
+# FIREBASE CLOUD MESSAGING (FIREBASE ADMIN SDK)
+# ============================================================
+
+def obtener_firebase_app():
+    if firebase_admin is None or credentials is None:
+        return None
+
+    if firebase_admin._apps:
+        return firebase_admin.get_app()
+
+    cred_json_raw = os.environ.get("FIREBASE_CREDENTIALS_JSON", "").strip()
+    cred_path = os.environ.get("FIREBASE_CREDENTIALS_PATH", "").strip()
+
+    try:
+        if cred_json_raw:
+            cred_dict = json.loads(cred_json_raw)
+            cred = credentials.Certificate(cred_dict)
+            return firebase_admin.initialize_app(cred)
+        if cred_path and os.path.isfile(cred_path):
+            cred = credentials.Certificate(cred_path)
+            return firebase_admin.initialize_app(cred)
+    except Exception as e:
+        print("AVISO INICIALIZANDO FIREBASE ADMIN SDK:", str(e), flush=True)
+
+    return None
+
+
+def extraer_numero_anio(texto_curso):
+    if not texto_curso:
+        return ""
+    match = re.search(r"\b([1-7])\b", str(texto_curso))
+    return match.group(1) if match else ""
+
+
+def normalizar_anio_objetivo(valor):
+    if not valor:
+        return ""
+    limpio = str(valor).strip().lower()
+    if limpio in ("todos", "todos los años", "todos los anos", ""):
+        return ""
+    match = re.search(r"([1-7])", limpio)
+    return match.group(1) if match else limpio
+
+
+def obtener_columnas_novedades(cursor):
+    cursor.execute("SHOW COLUMNS FROM novedades")
+    return {fila[0] for fila in cursor.fetchall()}
+
+
+def obtener_tokens_destinatarios_novedad(cursor, alcance, modalidad_id, curso_id, anio_objetivo):
+    """
+    Devuelve una lista deduplicada de tokens FCM activos para los alumnos
+    que coinciden con la segmentación indicada.
+    """
+    anio_num = normalizar_anio_objetivo(anio_objetivo)
+
+    sql_base = """
+        SELECT DISTINCT df.fcm_token
+        FROM dispositivos_fcm df
+        INNER JOIN usuario u
+            ON u.id = df.usuario_id
+        LEFT JOIN roles r
+            ON r.idINT = u.rol_id
+        LEFT JOIN alumno al
+            ON (
+                (u.idAlumno IS NOT NULL AND al.idAlumno = u.idAlumno)
+                OR (u.email IS NOT NULL AND al.email IS NOT NULL AND LOWER(TRIM(u.email)) = LOWER(TRIM(al.email)))
+            )
+        LEFT JOIN cursos c
+            ON c.idCursos = al.Cursos_idCursos
+        WHERE df.activo = 1
+          AND df.fcm_token IS NOT NULL
+          AND TRIM(df.fcm_token) <> ''
+          AND LOWER(TRIM(COALESCE(r.nombre_rol, 'alumno'))) = 'alumno'
+    """
+    params = []
+
+    if alcance == "segmentada":
+        condiciones = []
+        if modalidad_id is not None:
+            condiciones.append("c.modalidad_idmodalidad = %s")
+            params.append(int(modalidad_id))
+        if curso_id is not None:
+            condiciones.append("c.idCursos = %s")
+            params.append(int(curso_id))
+        if anio_num:
+            condiciones.append("LEFT(TRIM(COALESCE(c.nombre_curso, '')), 1) = %s")
+            params.append(anio_num)
+
+        if condiciones:
+            sql_base += " AND " + " AND ".join(condiciones)
+
+    cursor.execute(sql_base, params)
+    tokens = []
+    vistos = set()
+    for (tok,) in cursor.fetchall():
+        limpio = str(tok or "").strip()
+        if limpio and limpio not in vistos:
+            vistos.add(limpio)
+            tokens.append(limpio)
+    return tokens
+
+
+def desactivar_tokens_invalidos(tokens_a_desactivar):
+    if not tokens_a_desactivar:
+        return
+
+    cursor = None
+    try:
+        cursor = mysql.connection.cursor()
+        placeholders = ", ".join(["%s"] * len(tokens_a_desactivar))
+        cursor.execute(
+            f"""
+            UPDATE dispositivos_fcm
+            SET activo = 0
+            WHERE fcm_token IN ({placeholders})
+            """,
+            tokens_a_desactivar,
+        )
+        mysql.connection.commit()
+    except Exception as e:
+        if mysql and getattr(mysql, "connection", None):
+            mysql.connection.rollback()
+        print("AVISO DESACTIVANDO TOKENS FCM INVALIDOS:", str(e), flush=True)
+    finally:
+        if cursor:
+            cursor.close()
+
+
+def enviar_notificacion_push_novedad(novedad_id, titulo, descripcion, alcance, modalidad_id, curso_id, anio_objetivo):
+    resumen = {
+        "enviadas": 0,
+        "fallidas": 0,
+        "tokens_desactivados": 0,
+        "motivo": None,
+    }
+
+    fb_app = obtener_firebase_app()
+    if fb_app is None or messaging is None:
+        resumen["motivo"] = "Firebase Admin SDK no configurado en el servidor."
+        return resumen
+
+    cursor = None
+    try:
+        cursor = mysql.connection.cursor()
+        tokens = obtener_tokens_destinatarios_novedad(
+            cursor, alcance, modalidad_id, curso_id, anio_objetivo
+        )
+    finally:
+        if cursor:
+            cursor.close()
+
+    if not tokens:
+        resumen["motivo"] = "No hay dispositivos FCM activos para los destinatarios seleccionados."
+        return resumen
+
+    tokens_invalidos = []
+    tamano_lote = 500
+
+    for inicio in range(0, len(tokens), tamano_lote):
+        lote = tokens[inicio:inicio + tamano_lote]
+        mensaje = messaging.MulticastMessage(
+            tokens=lote,
+            notification=messaging.Notification(
+                title=str(titulo)[:120],
+                body=str(descripcion)[:500],
+            ),
+            data={
+                "tipo": "novedad",
+                "novedad_id": str(novedad_id),
+                "alcance": str(alcance or "general"),
+                "anio_objetivo": str(anio_objetivo or ""),
+                "curso_id": str(curso_id or ""),
+                "modalidad_id": str(modalidad_id or ""),
+            },
+            android=messaging.AndroidConfig(
+                priority="high",
+                notification=messaging.AndroidNotification(
+                    channel_id="novedades_institucionales",
+                    click_action="FLUTTER_NOTIFICATION_CLICK",
+                ),
+            ),
+        )
+
+        respuesta = messaging.send_each_for_multicast(mensaje, app=fb_app)
+        resumen["enviadas"] += respuesta.success_count
+        resumen["fallidas"] += respuesta.failure_count
+
+        for idx, resp_item in enumerate(respuesta.responses):
+            if not resp_item.success and resp_item.exception is not None:
+                codigo = getattr(resp_item.exception, "code", "") or ""
+                msg_err = str(resp_item.exception).lower()
+                if (
+                    "registration-token-not-registered" in msg_err
+                    or "invalid-argument" in msg_err
+                    or "unregistered" in msg_err
+                    or codigo in ("UNREGISTERED", "INVALID_ARGUMENT")
+                ):
+                    tokens_invalidos.append(lote[idx])
+
+    if tokens_invalidos:
+        unicos_invalidos = list(dict.fromkeys(tokens_invalidos))
+        desactivar_tokens_invalidos(unicos_invalidos)
+        resumen["tokens_desactivados"] = len(unicos_invalidos)
+
+    return resumen
 
 
 # ==========================================
@@ -504,7 +722,6 @@ def insertar_modalidad():
         return jsonify({"error": f"Error al guardar modalidad: {str(e)}"}), 500
 
 
-
 @app.route("/nueva_asistencia", methods=["POST"])
 @cross_origin()
 def insertar_asistencia():
@@ -528,7 +745,6 @@ def insertar_asistencia():
 
         cursor = mysql.connection.cursor()
 
-        # Buscar el ID del alumno mediante su legajo
         cursor.execute("""
             SELECT idAlumno
             FROM alumno
@@ -544,7 +760,6 @@ def insertar_asistencia():
 
         id_alumno = resultado[0]
 
-        # Obtener el valor de falta del tipo de asistencia
         cursor.execute("""
             SELECT valor_falta
             FROM tipo_asistencia
@@ -560,7 +775,6 @@ def insertar_asistencia():
 
         valor_falta = float(resultado_tipo[0])
 
-        # Registrar la asistencia
         cursor.execute("""
             INSERT INTO asistencia (
                 fecha,
@@ -571,7 +785,6 @@ def insertar_asistencia():
             VALUES (%s, %s, %s, %s)
         """, (fecha, id_alumno, tipo_asistencia, usuario_id))
 
-        # Si la situación suma faltas, crear una notificación
         if valor_falta > 0:
 
             cursor.execute("""
@@ -586,7 +799,6 @@ def insertar_asistencia():
                 id_alumno
             ))
 
-            # Calcular el total acumulado de faltas
             cursor.execute("""
                 SELECT COALESCE(SUM(t.valor_falta), 0)
                 FROM asistencia a
@@ -598,7 +810,6 @@ def insertar_asistencia():
 
             total_faltas = float(cursor.fetchone()[0])
 
-            # Avisos preventivos: 20, 25 y 29 faltas
             for umbral in (20, 25, 29):
                 if total_faltas >= umbral:
 
@@ -1000,8 +1211,116 @@ def probar_conexion_db():
 
 
 # ============================================================
-# NOVEDADES - SECRETARIA Y CONDUCCION
+# DISPOSITIVOS FCM Y NOVEDADES SEGMENTADAS - SECRETARIA Y CONDUCCION
 # ============================================================
+
+@app.route("/api/fcm/registrar", methods=["POST", "OPTIONS"])
+def registrar_token_fcm():
+    if request.method == "OPTIONS":
+        return "", 200
+
+    user_id = obtener_usuario_del_token()
+    if not user_id:
+        return jsonify({"error": "La sesión no es válida o venció."}), 401
+
+    _, error_rol = obtener_rol_usuario_actual(user_id)
+    if error_rol:
+        return error_rol
+
+    datos = request.get_json(silent=True) or {}
+    fcm_token = str(datos.get("fcm_token") or datos.get("token") or "").strip()
+    plataforma = str(datos.get("plataforma") or "android").strip().lower()
+
+    if not fcm_token:
+        return jsonify({"error": "El campo 'fcm_token' es obligatorio."}), 400
+
+    if plataforma not in ("android", "ios", "web"):
+        plataforma = "android"
+
+    cursor = None
+    try:
+        cursor = mysql.connection.cursor()
+        cursor.execute(
+            """
+            INSERT INTO dispositivos_fcm (usuario_id, fcm_token, plataforma, activo)
+            VALUES (%s, %s, %s, 1)
+            ON DUPLICATE KEY UPDATE
+                plataforma = VALUES(plataforma),
+                activo = 1
+            """,
+            (int(user_id), fcm_token, plataforma),
+        )
+        mysql.connection.commit()
+
+        return jsonify({
+            "mensaje": "Dispositivo FCM registrado correctamente.",
+            "usuario_id": int(user_id),
+            "plataforma": plataforma,
+            "activo": 1,
+        }), 200
+
+    except Exception as e:
+        if mysql and getattr(mysql, "connection", None):
+            mysql.connection.rollback()
+        print("ERROR EN /api/fcm/registrar:", repr(e), flush=True)
+        return jsonify({"error": f"No se pudo registrar el token FCM: {str(e)}"}), 500
+
+    finally:
+        if cursor:
+            cursor.close()
+
+
+@app.route("/api/fcm/desactivar", methods=["POST", "OPTIONS"])
+def desactivar_token_fcm():
+    if request.method == "OPTIONS":
+        return "", 200
+
+    user_id = obtener_usuario_del_token()
+    if not user_id:
+        return jsonify({"error": "La sesión no es válida o venció."}), 401
+
+    datos = request.get_json(silent=True) or {}
+    fcm_token = str(datos.get("fcm_token") or datos.get("token") or "").strip()
+
+    cursor = None
+    try:
+        cursor = mysql.connection.cursor()
+        if fcm_token:
+            cursor.execute(
+                """
+                UPDATE dispositivos_fcm
+                SET activo = 0
+                WHERE usuario_id = %s AND fcm_token = %s
+                """,
+                (int(user_id), fcm_token),
+            )
+        else:
+            cursor.execute(
+                """
+                UPDATE dispositivos_fcm
+                SET activo = 0
+                WHERE usuario_id = %s
+                """,
+                (int(user_id),),
+            )
+        mysql.connection.commit()
+
+        return jsonify({
+            "mensaje": "Dispositivo FCM desactivado correctamente.",
+            "afectados": cursor.rowcount,
+        }), 200
+
+    except Exception as e:
+        if mysql and getattr(mysql, "connection", None):
+            mysql.connection.rollback()
+        print("ERROR EN /api/fcm/desactivar:", repr(e), flush=True)
+        return jsonify({"error": f"No se pudo desactivar el token FCM: {str(e)}"}), 500
+
+    finally:
+        if cursor:
+            cursor.close()
+
+
 @app.route("/api/novedades", methods=["GET", "POST", "OPTIONS"])
 def gestionar_novedades():
     if request.method == "OPTIONS":
@@ -1010,24 +1329,74 @@ def gestionar_novedades():
     cursor = None
     try:
         cursor = mysql.connection.cursor()
+        cols_novedades = obtener_columnas_novedades(cursor)
+        tiene_segmentacion = {
+            "alcance",
+            "modalidad_id",
+            "curso_id",
+            "anio_objetivo",
+        }.issubset(cols_novedades)
 
         if request.method == "GET":
-            cursor.execute("""
-                SELECT id, titulo, descripcion, fecha_creada, imagen
-                FROM novedades
-                ORDER BY id DESC
-            """)
-            filas = cursor.fetchall()
-            novedades = [
-                {
-                    "id": fila[0],
-                    "titulo": fila[1],
-                    "descripcion": fila[2],
-                    "fecha_creada": str(fila[3] or ""),
-                    "imagen": str(fila[4] or "")
-                }
-                for fila in filas
-            ]
+            if tiene_segmentacion:
+                cursor.execute("""
+                    SELECT
+                        n.id,
+                        n.titulo,
+                        n.descripcion,
+                        n.fecha_creada,
+                        n.imagen,
+                        n.alcance,
+                        n.modalidad_id,
+                        n.curso_id,
+                        n.anio_objetivo,
+                        m.nombre_modalidad,
+                        c.nombre_curso
+                    FROM novedades n
+                    LEFT JOIN modalidad m ON m.idmodalidad = n.modalidad_id
+                    LEFT JOIN cursos c ON c.idCursos = n.curso_id
+                    ORDER BY n.id DESC
+                """)
+                filas = cursor.fetchall()
+                novedades = [
+                    {
+                        "id": fila[0],
+                        "titulo": fila[1],
+                        "descripcion": fila[2],
+                        "fecha_creada": str(fila[3] or ""),
+                        "imagen": str(fila[4] or ""),
+                        "alcance": str(fila[5] or "general"),
+                        "modalidad_id": fila[6],
+                        "curso_id": fila[7],
+                        "anio_objetivo": str(fila[8] or ""),
+                        "modalidad_nombre": str(fila[9] or ""),
+                        "curso_nombre": str(fila[10] or ""),
+                    }
+                    for fila in filas
+                ]
+            else:
+                cursor.execute("""
+                    SELECT id, titulo, descripcion, fecha_creada, imagen
+                    FROM novedades
+                    ORDER BY id DESC
+                """)
+                filas = cursor.fetchall()
+                novedades = [
+                    {
+                        "id": fila[0],
+                        "titulo": fila[1],
+                        "descripcion": fila[2],
+                        "fecha_creada": str(fila[3] or ""),
+                        "imagen": str(fila[4] or ""),
+                        "alcance": "general",
+                        "modalidad_id": None,
+                        "curso_id": None,
+                        "anio_objetivo": "",
+                        "modalidad_nombre": "",
+                        "curso_nombre": "",
+                    }
+                    for fila in filas
+                ]
             return jsonify({"novedades": novedades}), 200
 
         _, _, error_auth = autorizar_personal_administrativo()
@@ -1035,19 +1404,46 @@ def gestionar_novedades():
             return error_auth
 
         if request.content_type and "multipart/form-data" in request.content_type:
-            titulo = str(request.form.get("titulo") or "").strip()
-            descripcion = str(request.form.get("descripcion") or "").strip()
-            imagen_texto = str(request.form.get("imagen") or "").strip()
+            fuente = request.form
             archivo = request.files.get("imagen")
+            imagen_texto = str(fuente.get("imagen") or "").strip()
         else:
-            datos = request.get_json(silent=True) or {}
-            titulo = str(datos.get("titulo") or "").strip()
-            descripcion = str(datos.get("descripcion") or "").strip()
-            imagen_texto = str(datos.get("imagen") or "").strip()
+            fuente = request.get_json(silent=True) or {}
             archivo = None
+            imagen_texto = str(fuente.get("imagen") or "").strip()
+
+        titulo = str(fuente.get("titulo") or "").strip()
+        descripcion = str(fuente.get("descripcion") or "").strip()
 
         if not titulo or not descripcion:
             return jsonify({"error": "El título y la descripción son obligatorios."}), 400
+
+        alcance = str(fuente.get("alcance") or "general").strip().lower()
+        if alcance not in ("general", "segmentada"):
+            alcance = "general"
+
+        modalidad_raw = fuente.get("modalidad_id")
+        curso_raw = fuente.get("curso_id")
+        anio_objetivo = normalizar_anio_objetivo(fuente.get("anio_objetivo"))
+
+        modalidad_id = None
+        if modalidad_raw not in (None, "", "null"):
+            try:
+                modalidad_id = int(modalidad_raw)
+            except (ValueError, TypeError):
+                return jsonify({"error": "modalidad_id inválido."}), 400
+
+        curso_id = None
+        if curso_raw not in (None, "", "null"):
+            try:
+                curso_id = int(curso_raw)
+            except (ValueError, TypeError):
+                return jsonify({"error": "curso_id inválido."}), 400
+
+        if alcance == "general":
+            modalidad_id = None
+            curso_id = None
+            anio_objetivo = ""
 
         url_imagen = None
 
@@ -1068,12 +1464,47 @@ def gestionar_novedades():
 
         fecha_str = date.today().isoformat()
 
-        cursor.execute("""
-            INSERT INTO novedades (titulo, descripcion, fecha_creada, imagen)
-            VALUES (%s, %s, %s, %s)
-        """, (titulo, descripcion, fecha_str, url_imagen))
+        if tiene_segmentacion:
+            cursor.execute(
+                """
+                INSERT INTO novedades (
+                    titulo, descripcion, fecha_creada, imagen,
+                    alcance, modalidad_id, curso_id, anio_objetivo
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    titulo,
+                    descripcion,
+                    fecha_str,
+                    url_imagen,
+                    alcance,
+                    modalidad_id,
+                    curso_id,
+                    anio_objetivo or None,
+                ),
+            )
+        else:
+            cursor.execute(
+                """
+                INSERT INTO novedades (titulo, descripcion, fecha_creada, imagen)
+                VALUES (%s, %s, %s, %s)
+                """,
+                (titulo, descripcion, fecha_str, url_imagen),
+            )
+
         mysql.connection.commit()
         nuevo_id = cursor.lastrowid
+
+        push_resultado = enviar_notificacion_push_novedad(
+            novedad_id=nuevo_id,
+            titulo=titulo,
+            descripcion=descripcion,
+            alcance=alcance,
+            modalidad_id=modalidad_id,
+            curso_id=curso_id,
+            anio_objetivo=anio_objetivo,
+        )
 
         return jsonify({
             "mensaje": "Novedad guardada en la base de datos.",
@@ -1082,8 +1513,13 @@ def gestionar_novedades():
                 "titulo": titulo,
                 "descripcion": descripcion,
                 "fecha_creada": fecha_str,
-                "imagen": url_imagen or ""
-            }
+                "imagen": url_imagen or "",
+                "alcance": alcance,
+                "modalidad_id": modalidad_id,
+                "curso_id": curso_id,
+                "anio_objetivo": anio_objetivo,
+            },
+            "notificacion_push": push_resultado,
         }), 201
 
     except Exception as e:
@@ -3789,7 +4225,6 @@ def obtener_datos_publicos(temas):
                 LIMIT 20
             """)
 
-        
         if "cursos" in temas:
             datos["cursos"] = consultar("""
                 SELECT
@@ -3816,7 +4251,6 @@ def obtener_datos_publicos(temas):
                 ORDER BY c.nombre_curso, m.Materiascol
             """)
 
-
         if "ofertas" in temas:
             datos["ofertas_laborales"] = consultar("""
                 SELECT
@@ -3840,7 +4274,6 @@ def obtener_datos_publicos(temas):
         cursor.close()
 
 
-
 def normalizar_texto(texto):
     texto = texto.lower()
     texto = unicodedata.normalize("NFD", texto)
@@ -3853,7 +4286,6 @@ def normalizar_texto(texto):
 def detectar_temas(pregunta):
     texto = normalizar_texto(pregunta)
 
-    # Evitar consultas sobre información personal o privada.
     palabras_privadas = [
         "mi asistencia", "mis asistencias", "mis notas",
         "mis calificaciones", "mi legajo", "mis faltas",
@@ -3939,8 +4371,7 @@ def asistente_publico():
             }), 200
 
         datos = obtener_datos_publicos(temas)
-        
-        
+
         texto_pregunta = normalizar_texto(pregunta)
 
         if "modalidad" in texto_pregunta or "turno" in texto_pregunta:
@@ -4026,7 +4457,6 @@ def asistente_publico():
                     )
                 }), 200
 
-
             if not materias_por_curso:
                 respuesta_materias = (
                     "En este momento no tengo información "
@@ -4049,7 +4479,6 @@ def asistente_publico():
                 "respuesta": respuesta_materias
             }), 200
 
-        
         try:
             cliente = obtener_cliente_groq()
         except ValueError:
@@ -4057,7 +4486,7 @@ def asistente_publico():
                 "error": "El asistente no está configurado correctamente."
             }), 503
 
-        contexto = preparar_contexto (datos)
+        contexto = preparar_contexto(datos)
 
         respuesta = cliente.chat.completions.create(
             model=os.getenv(
@@ -4111,10 +4540,6 @@ def asistente_publico():
         }), 500
 
 
-
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port)
-
-
-

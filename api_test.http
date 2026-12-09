@@ -358,3 +358,53 @@ Authorization: Bearer {{token}}
 ### Eliminar oferta de prueba (cambiá 1 por el id real)
 DELETE {{URL}}/api/bolsa/ofertas/1
 Authorization: Bearer {{token}}
+
+### ==========================================
+### 5. FCM Y NOVEDADES SEGMENTADAS (PUSH)
+### ==========================================
+
+### Registrar token FCM del dispositivo
+POST {{URL}}/api/fcm/registrar
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "fcm_token": "TOKEN_FCM_DE_PRUEBA_001",
+  "plataforma": "android"
+}
+
+### Crear novedad GENERAL (dispara push a destinatarios activos)
+POST {{URL}}/api/novedades
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "titulo": "Aviso general del colegio",
+  "descripcion": "Comunicado general para toda la comunidad educativa.",
+  "imagen": "",
+  "alcance": "general"
+}
+
+### Crear novedad SEGMENTADA (por año, curso y/o modalidad)
+POST {{URL}}/api/novedades
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "titulo": "Reunión curso 1A",
+  "descripcion": "Aviso dirigido al curso 1A.",
+  "imagen": "",
+  "alcance": "segmentada",
+  "anio_objetivo": "1",
+  "curso_id": 1,
+  "modalidad_id": 1
+}
+
+### Desactivar token FCM del dispositivo
+POST {{URL}}/api/fcm/desactivar
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "fcm_token": "TOKEN_FCM_DE_PRUEBA_001"
+}
