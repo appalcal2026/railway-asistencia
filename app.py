@@ -1030,6 +1030,29 @@ def traer_cursos():
         return jsonify({"error": f"Error al traer cursos: {str(e)}"}), 500
 
 
+@app.route("/alumnos_curso/<int:id_curso>", methods=["GET"])
+@cross_origin()
+def traer_alumnos_curso(id_curso):
+    cursor = None
+    try:
+        cursor = mysql.connection.cursor()
+        cursor.execute("""
+            SELECT idAlumno, nombre, apellido, nombre_completo, Cursos_idCursos
+            FROM alumno
+            WHERE Cursos_idCursos = %s
+            ORDER BY apellido, nombre
+        """, (id_curso,))
+        columnas = [desc[0] for desc in cursor.description]
+        filas = cursor.fetchall()
+        alumnos = [dict(zip(columnas, fila)) for fila in filas]
+        return jsonify(alumnos), 200
+    except Exception as e:
+        return jsonify({"error": f"Error al traer alumnos: {str(e)}"}), 500
+    finally:
+        if cursor:
+            cursor.close()
+
+
 @app.route("/estadisticas_curso/<int:id_curso>", methods=["GET"])
 @cross_origin()
 def estadisticas_curso(id_curso):
