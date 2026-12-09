@@ -4321,6 +4321,193 @@ def asistente_publico():
         }), 500
 
 
+# ============================================================
+# ARTICULACIÓN CON OTRAS INSTITUCIONES (MYSQL + UPLOADS)
+# ============================================================
+
+def asegurar_tabla_articulaciones():
+    cursor = None
+    try:
+        cursor = mysql.connection.cursor()
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS articulaciones (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                nombre VARCHAR(255) NOT NULL,
+                categoria VARCHAR(100) NOT NULL DEFAULT 'universidades',
+                eje VARCHAR(255) NOT NULL,
+                boton VARCHAR(150) DEFAULT 'Ver detalles del convenio',
+                descripcion TEXT NOT NULL,
+                imagen LONGTEXT,
+                fecha_creada DATE
+            )
+        """)
+        mysql.connection.commit()
+    except Exception as e:
+        print("AVISO TABLA articulaciones:", repr(e), flush=True)
+    finally:
+        if cursor:
+            cursor.close()
+
+
+@app.route("/api/articulacion", methods=["GET", "POST", "OPTIONS"])
+def gestionar_articulacion():
+    if request.method == "OPTIONS":
+        return "", 200
+
+    asegurar_tabla_articulaciones()
+    cursor = None
+    try:
+        cursor = mysql.connection.cursor()
+
+        if request.method == "GET":
+            cursor.execute("""
+                SELECT id, nombre, categoria, eje, boton, descripcion, imagen
+                FROM articulaciones
+                ORDER BY id DESC
+            """)
+            filas = cursor.fetchall()
+            articulaciones = [
+                {
+                    "id": f[0],
+                    "nombre": f[1],
+                    "categoria": f[2] or "universidades",
+                    "eje": f[3] or "",
+                    "boton": f[4] or "Ver detalles del convenio",
+                    "desc": f[5] or "",
+                    "img": f[6] or "../multimedia/logo/logo-alcal.png"
+                }
+                for f in filas
+            ]
+            return jsonify({"articulaciones": articulaciones}), 200
+
+        # POST: Crear nuevo evento / convenio
+        if request.content_type and "multipart/form-data" in request.content_type:
+            fuente = request.form
+            archivo = request.files.get("imagen_file")
+        else:
+            fuente = request.get_json(silent=True) or {}
+            archivo = None
+
+        nombre = str(fuente.get("nombre") or "").strip()
+        categoria = str(fuente.get("categoria") or "universidades").strip().lower()
+        eje = str(fuente.get("eje") or "").strip()
+        boton = str(fuente.get("boton") or "Ver detalles del convenio").strip()
+        descripcion = str(fuente.get("desc") or fuente.get("descripcion") or "").strip()
+        imagen = str(fuente.get("img") or "../multimedia/logo/logo-alcal.png").strip()
+
+        if categoria not in ("universidades", "empresas", "comunidad"):
+            categoria = "universidades"
+
+        if not nombre or not eje or not descripcion:
+            return jsonify({"error": "Completá título, eje de trabajo y descripción."}), 400
+
+        if archivo and archivo.filename:
+            if not extension_permitida(archivo.filename):
+                return jsonify({"error": "Formato no permitido. Usá png, jpg, jpeg, gif o webp."}), 400
+            ext = archivo.filename.rsplit(".", 1)[1].lower()
+            nombre_archivo = f"art_{uuid.uuid4().hex}.{ext}"
+            os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+            archivo.save(os.path.join(UPLOAD_FOLDER, nombre_archivo))
+            imagen = construir_url_archivo(nombre_archivo)
+
+        fecha_str = date.today().isoformat()
+        cursor.execute("""
+            INSERT INTO articulaciones (nombre, categoria, eje, boton, descripcion, imagen, fecha_creada)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+        """, (nombre, categoria, eje, boton, descripcion, imagen, fecha_str))
+        mysql.connection.commit()
+        nuevo_id = cursor.lastrowid
+
+        return jsonify({
+            "mensaje": "Articulación creada correctamente.",
+            "id": nuevo_id
+        }), 201
+
+    except Exception as e:
+        if mysql and getattr(mysql, "connection", None):
+            mysql.connection.rollback()
+        print("ERROR EN /api/articulacion:", repr(e), flush=True)
+        return jsonify({"error": f"Error al procesar articulación: {str(e)}"}), 500
+
+    finally:
+        if cursor:
+            cursor.close()
+
+
+@app.route("/api/articulacion/<int:art_id>", methods=["PUT", "DELETE", "OPTIONS"])
+def modificar_eliminar_articulacion(art_id):
+    if request.method == "OPTIONS":
+        return "", 200
+
+    _, _, error_auth = autorizar_personal_administrativo()
+    if error_auth:
+        return error_auth
+
+    asegurar_tabla_articulaciones()
+    cursor = None
+    try:
+        cursor = mysql.connection.cursor()
+
+        if request.method == "DELETE":
+            cursor.execute("DELETE FROM articulaciones WHERE id = %s", (art_id,))
+            mysql.connection.commit()
+            if cursor.rowcount == 0:
+                return jsonify({"error": "Registro no encontrado."}), 404
+            return jsonify({"mensaje": "Articulación eliminada correctamente."}), 200
+
+        if request.content_type and "multipart/form-data" in request.content_type:
+            fuente = request.form
+            archivo = request.files.get("imagen_file")
+        else:
+            fuente = request.get_json(silent=True) or {}
+            archivo = None
+
+        nombre = str(fuente.get("nombre") or "").strip()
+        categoria = str(fuente.get("categoria") or "universidades").strip().lower()
+        eje = str(fuente.get("eje") or "").strip()
+        boton = str(fuente.get("boton") or "Ver detalles del convenio").strip()
+        descripcion = str(fuente.get("desc") or fuente.get("descripcion") or "").strip()
+        imagen = str(fuente.get("img") or "../multimedia/logo/logo-alcal.png").strip()
+
+        if not nombre or not eje or not descripcion:
+            return jsonify({"error": "Completá título, eje y descripción."}), 400
+
+        if archivo and archivo.filename:
+            if not extension_permitida(archivo.filename):
+                return jsonify({"error": "Formato no permitido. Usá png, jpg, jpeg, gif o webp."}), 400
+            ext = archivo.filename.rsplit(".", 1)[1].lower()
+            nombre_archivo = f"art_{uuid.uuid4().hex}.{ext}"
+            os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+            archivo.save(os.path.join(UPLOAD_FOLDER, nombre_archivo))
+            imagen = construir_url_archivo(nombre_archivo)
+
+        cursor.execute("""
+            UPDATE articulaciones
+            SET nombre = %s,
+                categoria = %s,
+                eje = %s,
+                boton = %s,
+                descripcion = %s,
+                imagen = %s
+            WHERE id = %s
+        """, (nombre, categoria, eje, boton, descripcion, imagen, art_id))
+        mysql.connection.commit()
+
+        if cursor.rowcount == 0:
+            return jsonify({"error": "Registro no encontrado."}), 404
+
+        return jsonify({"mensaje": "Articulación actualizada correctamente."}), 200
+
+    except Exception as e:
+        if mysql and getattr(mysql, "connection", None):
+            mysql.connection.rollback()
+        print("ERROR EN /api/articulacion/<id>:", repr(e), flush=True)
+        return jsonify({"error": f"Error al actualizar articulación: {str(e)}"}), 500
+
+    finally:
+        if cursor:
+            cursor.close()
+
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port)
