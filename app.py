@@ -56,7 +56,7 @@ CORS(
 
 
 DOMINIO_INSTITUCIONAL = "@sagradoalcal.edu.ar"
-ROLES_PERMITIDOS_SISTEMA = ("ex_alumno", "secretaria", "conduccion", "preceptor")
+ROLES_PERMITIDOS_SISTEMA = ("ex_alumno", "secretaria", "conduccion", "preceptor", "alumno")
 ROLES_ADMIN = ("secretaria", "conduccion")
 
 # ============================================================
