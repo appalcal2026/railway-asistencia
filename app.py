@@ -589,8 +589,8 @@ def preparar_respuesta_usuario(usuario):
         "apellido": usuario[2],
         "email": usuario[3],
         "rol": validar_rol(usuario[6]),
-        "idAlumno": usuario[7],
-        "token": token
+        "idAlumno": usuario[7] if len(usuario) > 7 else None,
+        "token": token,
     }
 
 
