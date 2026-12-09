@@ -650,6 +650,71 @@ def insertar_asistencia():
             cursor.close()
 
 
+@app.route("/mis_notificaciones", methods=["GET"])
+@cross_origin()
+def mis_notificaciones():
+    cursor = None
+    try:
+        user_id = obtener_usuario_del_token()
+
+        if not user_id:
+            return jsonify({"error": "Sesión inválida o vencida."}), 401
+
+        rol, error = obtener_rol_usuario_actual(user_id)
+
+        if error:
+            return error
+
+        if rol != "alumno":
+            return jsonify({
+                "error": "Esta sección es exclusiva para alumnos."
+            }), 403
+
+        cursor = mysql.connection.cursor()
+
+        cursor.execute("""
+            SELECT idAlumno
+            FROM usuario
+            WHERE id = %s
+        """, (user_id,))
+
+        usuario = cursor.fetchone()
+
+        if not usuario or not usuario[0]:
+            return jsonify({
+                "error": "El usuario no tiene un alumno asociado."
+            }), 404
+
+        id_alumno = usuario[0]
+
+        cursor.execute("""
+            SELECT idnotificacion, titulo, mensaje, fecha
+            FROM notificacion
+            WHERE Alumno_idAlumno = %s
+            ORDER BY idnotificacion DESC
+        """, (id_alumno,))
+
+        columnas = [desc[0] for desc in cursor.description]
+        filas = cursor.fetchall()
+
+        notificaciones = [
+            dict(zip(columnas, fila))
+            for fila in filas
+        ]
+
+        return jsonify(notificaciones), 200
+
+    except Exception as e:
+        print("ERROR EN MIS NOTIFICACIONES:", str(e), flush=True)
+        return jsonify({
+            "error": "No se pudieron obtener las notificaciones."
+        }), 500
+
+    finally:
+        if cursor:
+            cursor.close()
+
+
 @app.route("/estadisticas_alumno/<int:id_alumno>", methods=["GET"])
 @cross_origin()
 def estadisticas_alumno(id_alumno):
