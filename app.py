@@ -735,10 +735,10 @@ def insertar_asistencia():
 
         datos = request.get_json(force=True)
         fecha = datos.get("fecha")
-        legajo_alumno = datos.get("id_alumno")
-        tipo_asistencia = datos.get("opcionSeleccionada")
+        identificador_alumno = datos.get("id_alumno") or datos.get("Alumno_idAlumno")
+        tipo_asistencia = datos.get("opcionSeleccionada") or datos.get("tipo_asistencia_idtipo_asistencia")
 
-        if not fecha or not legajo_alumno or not tipo_asistencia:
+        if not fecha or not identificador_alumno or not tipo_asistencia:
             return jsonify({
                 "error": "Faltan datos para registrar la asistencia."
             }), 400
@@ -748,20 +748,32 @@ def insertar_asistencia():
         cursor.execute("""
             SELECT idAlumno
             FROM alumno
-            WHERE legajo = %s
-        """, (legajo_alumno,))
-
+            WHERE idAlumno = %s
+            LIMIT 1
+        """, (identificador_alumno,))
         resultado = cursor.fetchone()
 
         if not resultado:
+            try:
+                cursor.execute("""
+                    SELECT idAlumno
+                    FROM alumno
+                    WHERE legajo = %s
+                    LIMIT 1
+                """, (identificador_alumno,))
+                resultado = cursor.fetchone()
+            except Exception:
+                resultado = None
+
+        if not resultado:
             return jsonify({
-                "error": "No se encontró un alumno con ese legajo."
+                "error": "No se encontró el alumno indicado."
             }), 404
 
         id_alumno = resultado[0]
 
         cursor.execute("""
-            SELECT valor_falta
+            SELECT CAST(valor_falta AS DECIMAL(4,2))
             FROM tipo_asistencia
             WHERE idtipo_asistencia = %s
         """, (tipo_asistencia,))
@@ -785,8 +797,8 @@ def insertar_asistencia():
             VALUES (%s, %s, %s, %s)
         """, (fecha, id_alumno, tipo_asistencia, usuario_id))
 
+        total_faltas = None
         if valor_falta > 0:
-
             cursor.execute("""
                 INSERT INTO notificacion (
                     titulo, mensaje, fecha, Alumno_idAlumno
@@ -794,17 +806,16 @@ def insertar_asistencia():
                 VALUES (%s, %s, %s, %s)
             """, (
                 "Registro de inasistencia",
-                "Se registro una falta en tu asistencia.",
+                "Se registró una falta en tu asistencia.",
                 fecha,
                 id_alumno
             ))
 
             cursor.execute("""
-                SELECT COALESCE(SUM(t.valor_falta), 0)
+                SELECT COALESCE(SUM(CAST(t.valor_falta AS DECIMAL(4,2))), 0)
                 FROM asistencia a
                 INNER JOIN tipo_asistencia t
-                    ON a.tipo_asistencia_idtipo_asistencia =
-                       t.idtipo_asistencia
+                    ON a.tipo_asistencia_idtipo_asistencia = t.idtipo_asistencia
                 WHERE a.Alumno_idAlumno = %s
             """, (id_alumno,))
 
@@ -812,7 +823,6 @@ def insertar_asistencia():
 
             for umbral in (20, 25, 29):
                 if total_faltas >= umbral:
-
                     titulo = f"Aviso: {umbral} faltas"
 
                     cursor.execute("""
@@ -823,31 +833,21 @@ def insertar_asistencia():
                         LIMIT 1
                     """, (id_alumno, titulo))
 
-                    aviso_existente = cursor.fetchone()
-
-                    if not aviso_existente:
-                        mensaje = (
-                            f"Acumulaste {umbral} faltas. Limite: 30."
-                        )
-
+                    if not cursor.fetchone():
+                        mensaje = f"Acumulaste {umbral} faltas. Límite: 30."
                         cursor.execute("""
                             INSERT INTO notificacion (
                                 titulo, mensaje, fecha, Alumno_idAlumno
                             )
                             VALUES (%s, %s, %s, %s)
-                        """, (
-                            titulo,
-                            mensaje,
-                            fecha,
-                            id_alumno
-                        ))
+                        """, (titulo, mensaje, fecha, id_alumno))
 
         mysql.connection.commit()
 
         return jsonify({
             "resultado": "Asistencia registrada correctamente",
             "usuario_id": usuario_id,
-            "total_faltas": total_faltas if valor_falta > 0 else None
+            "total_faltas": total_faltas
         }), 201
 
     except Exception as e:
@@ -927,58 +927,91 @@ def mis_notificaciones():
             cursor.close()
 
 
+def _calcular_metricas_asistencia(filas, columnas):
+    total_registros = len(filas)
+    if total_registros == 0:
+        return {
+            "entradas_registradas": 0,
+            "llegadas_tarde": 0,
+            "ausentes": 0,
+            "total_faltas": 0.0,
+            "porcentaje_asistencia": 0,
+            "porcentaje_inasistencia": 0,
+            "desglose": {}
+        }
+
+    presentes = 0
+    tardes = 0
+    ausentes = 0
+    total_faltas = 0.0
+    desglose = {}
+
+    for fila in filas:
+        registro = dict(zip(columnas, fila))
+        id_tipo = registro.get("tipo_asistencia_idtipo_asistencia")
+        desc = str(registro.get("descripcion") or f"Tipo {id_tipo}").strip()
+        valor = float(registro.get("valor_falta") or 0.0)
+
+        desglose[desc] = desglose.get(desc, 0) + 1
+        total_faltas += valor
+
+        if id_tipo in (2, 3) or desc.lower() == "p" or "presencia" in desc.lower():
+            presentes += 1
+        elif id_tipo == 6 or "tarde" in desc.lower():
+            tardes += 1
+        else:
+            ausentes += 1
+
+    entradas_registradas = presentes + tardes
+    porcentaje_asistencia = round((entradas_registradas / total_registros) * 100)
+    porcentaje_inasistencia = 100 - porcentaje_asistencia
+
+    return {
+        "entradas_registradas": entradas_registradas,
+        "llegadas_tarde": tardes,
+        "ausentes": ausentes,
+        "total_faltas": round(total_faltas, 2),
+        "porcentaje_asistencia": porcentaje_asistencia,
+        "porcentaje_inasistencia": porcentaje_inasistencia,
+        "desglose": desglose
+    }
+
+
 @app.route("/estadisticas_alumno/<int:id_alumno>", methods=["GET"])
 @cross_origin()
 def estadisticas_alumno(id_alumno):
+    cursor = None
     try:
+        fecha = request.args.get("fecha")
         cursor = mysql.connection.cursor()
+
         sql = """
-            SELECT a.tipo_asistencia_idtipo_asistencia, t.*
+            SELECT
+                a.tipo_asistencia_idtipo_asistencia,
+                t.descripcion,
+                t.valor_falta
             FROM asistencia a
             LEFT JOIN tipo_asistencia t
                 ON a.tipo_asistencia_idtipo_asistencia = t.idtipo_asistencia
             WHERE a.Alumno_idAlumno = %s
         """
-        cursor.execute(sql, (id_alumno,))
+        params = [id_alumno]
+
+        if fecha:
+            sql += " AND DATE(a.fecha) = %s"
+            params.append(fecha)
+
+        cursor.execute(sql, tuple(params))
         columnas = [desc[0] for desc in cursor.description]
         filas = cursor.fetchall()
-        cursor.close()
 
-        total_registros = len(filas)
-        if total_registros == 0:
-            return jsonify({
-                "entradas_registradas": 0,
-                "llegadas_tarde": 0,
-                "porcentaje_asistencia": 0,
-                "porcentaje_inasistencia": 0
-            }), 200
-
-        presentes = 0
-        tardes = 0
-
-        for fila in filas:
-            registro = dict(zip(columnas, fila))
-            texto_fila = " ".join(str(v).lower() for v in registro.values() if v is not None)
-            id_tipo = registro.get("tipo_asistencia_idtipo_asistencia")
-
-            if "tarde" in texto_fila or id_tipo == 2:
-                tardes += 1
-            elif "presente" in texto_fila or id_tipo == 1:
-                presentes += 1
-
-        entradas_registradas = presentes + tardes
-        porcentaje_asistencia = round((entradas_registradas / total_registros) * 100)
-        porcentaje_inasistencia = 100 - porcentaje_asistencia
-
-        return jsonify({
-            "entradas_registradas": entradas_registradas,
-            "llegadas_tarde": tardes,
-            "porcentaje_asistencia": porcentaje_asistencia,
-            "porcentaje_inasistencia": porcentaje_inasistencia
-        }), 200
+        return jsonify(_calcular_metricas_asistencia(filas, columnas)), 200
 
     except Exception as e:
         return jsonify({"error": f"Error al calcular estadísticas: {str(e)}"}), 500
+    finally:
+        if cursor:
+            cursor.close()
 
 
 @app.route("/traer_cursos", methods=["GET"])
@@ -1000,56 +1033,39 @@ def traer_cursos():
 @app.route("/estadisticas_curso/<int:id_curso>", methods=["GET"])
 @cross_origin()
 def estadisticas_curso(id_curso):
+    cursor = None
     try:
+        fecha = request.args.get("fecha")
         cursor = mysql.connection.cursor()
+
         sql = """
-            SELECT a.tipo_asistencia_idtipo_asistencia, t.*
+            SELECT
+                a.tipo_asistencia_idtipo_asistencia,
+                t.descripcion,
+                t.valor_falta
             FROM asistencia a
             INNER JOIN alumno al ON a.Alumno_idAlumno = al.idAlumno
-            LEFT JOIN tipo_asistencia t ON a.tipo_asistencia_idtipo_asistencia = t.idtipo_asistencia
+            LEFT JOIN tipo_asistencia t
+                ON a.tipo_asistencia_idtipo_asistencia = t.idtipo_asistencia
             WHERE al.Cursos_idCursos = %s
         """
-        cursor.execute(sql, (id_curso,))
+        params = [id_curso]
+
+        if fecha:
+            sql += " AND DATE(a.fecha) = %s"
+            params.append(fecha)
+
+        cursor.execute(sql, tuple(params))
         columnas = [desc[0] for desc in cursor.description]
         filas = cursor.fetchall()
-        cursor.close()
 
-        total_registros = len(filas)
-        if total_registros == 0:
-            return jsonify({
-                "entradas_registradas": 0,
-                "llegadas_tarde": 0,
-                "porcentaje_asistencia": 0,
-                "porcentaje_inasistencia": 0
-            }), 200
-
-        presentes = 0
-        tardes = 0
-
-        for fila in filas:
-            registro = dict(zip(columnas, fila))
-            texto_fila = " ".join(str(v).lower() for v in registro.values() if v is not None)
-            id_tipo = registro.get("tipo_asistencia_idtipo_asistencia")
-
-            if "tarde" in texto_fila or id_tipo == 2:
-                tardes += 1
-            elif "presente" in texto_fila or id_tipo == 1:
-                presentes += 1
-
-        entradas_registradas = presentes + tardes
-        porcentaje_asistencia = round((entradas_registradas / total_registros) * 100)
-        porcentaje_inasistencia = 100 - porcentaje_asistencia
-
-        return jsonify({
-            "entradas_registradas": entradas_registradas,
-            "llegadas_tarde": tardes,
-            "porcentaje_asistencia": porcentaje_asistencia,
-            "porcentaje_inasistencia": porcentaje_inasistencia
-        }), 200
+        return jsonify(_calcular_metricas_asistencia(filas, columnas)), 200
 
     except Exception as e:
-        return jsonify({"error": f"Error al calcular estadísticas del curso: {str(e)}"}), 500
-
+        return jsonify({"error": f"Error al calcular estadísticas: {str(e)}"}), 500
+    finally:
+        if cursor:
+            cursor.close()
 
 @app.route("/preceptor", methods=["POST"])
 @cross_origin()
