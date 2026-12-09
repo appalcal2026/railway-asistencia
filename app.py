@@ -982,33 +982,56 @@ def _calcular_metricas_asistencia(filas, columnas):
 def estadisticas_alumno(id_alumno):
     cursor = None
     try:
-        fecha = request.args.get("fecha")
         cursor = mysql.connection.cursor()
 
-        sql = """
-            SELECT
-                a.tipo_asistencia_idtipo_asistencia,
+        # Trae todas las asistencias del alumno unidas con su tipo_asistencia
+        cursor.execute("""
+            SELECT 
+                a.tipo_asistencia_idtipo_asistencia AS tipo_id,
                 t.descripcion,
                 t.valor_falta
             FROM asistencia a
-            LEFT JOIN tipo_asistencia t
+            INNER JOIN tipo_asistencia t 
                 ON a.tipo_asistencia_idtipo_asistencia = t.idtipo_asistencia
-            WHERE a.Alumno_idAlumno = %s
-        """
-        params = [id_alumno]
-
-        if fecha:
-            sql += " AND DATE(a.fecha) = %s"
-            params.append(fecha)
-
-        cursor.execute(sql, tuple(params))
-        columnas = [desc[0] for desc in cursor.description]
+            WHERE a.alumno_idAlumno = %s
+        """, (id_alumno,))
         filas = cursor.fetchall()
 
-        return jsonify(_calcular_metricas_asistencia(filas, columnas)), 200
+        total_registros = len(filas)
+        presentes = 0
+        llegadas_tarde = 0
+        ausentes = 0
+        faltas_acumuladas = 0.0
+        desglose = {}
+
+        for tipo_id, descripcion, valor_falta in filas:
+            etiqueta = descripcion or f"Tipo {tipo_id}"
+            desglose[etiqueta] = desglose.get(etiqueta, 0) + 1
+            faltas_acumuladas += float(valor_falta or 0)
+
+            if tipo_id in (2, 3):        # Presente / Ausente con presencia
+                presentes += 1
+            elif tipo_id == 6:           # Llegada tarde
+                llegadas_tarde += 1
+            elif tipo_id in (4, 5, 7):   # Ausencias (profesor, sin justificar, ausente)
+                ausentes += 1
+
+        porcentaje_asistencia = (
+            round(((presentes + llegadas_tarde) / total_registros) * 100)
+            if total_registros > 0
+            else 0
+        )
+
+        return jsonify({
+            "porcentaje_asistencia": porcentaje_asistencia,
+            "llegadas_tarde": llegadas_tarde,
+            "ausentes": ausentes,
+            "faltas_acumuladas": round(faltas_acumuladas, 2),
+            "desglose": desglose
+        }), 200
 
     except Exception as e:
-        return jsonify({"error": f"Error al calcular estadísticas: {str(e)}"}), 500
+        return jsonify({"error": f"Error al obtener estadísticas del alumno: {str(e)}"}), 500
     finally:
         if cursor:
             cursor.close()
@@ -1247,6 +1270,7 @@ def probar_conexion_db():
             "conexion": "fallida",
             "mensaje": "No se pudo conectar con la base de datos"
         }), 500
+
 
 
 # ============================================================
@@ -4577,6 +4601,335 @@ def asistente_publico():
         return jsonify({
             "error": "Ocurrió un error al procesar la pregunta."
         }), 500
+
+# ============================================================
+# ARTICULACIÓN CON OTRAS INSTITUCIONES Y PROYECTOS (MYSQL)
+# ============================================================
+
+def asegurar_tablas_institucionales():
+    cursor = None
+    try:
+        cursor = mysql.connection.cursor()
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS articulaciones (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                nombre VARCHAR(255) NOT NULL,
+                categoria ENUM('universidades', 'empresas', 'comunidad') NOT NULL DEFAULT 'universidades',
+                eje VARCHAR(255) NOT NULL,
+                boton VARCHAR(120) NOT NULL DEFAULT 'Ver detalles del convenio',
+                descripcion TEXT NOT NULL,
+                imagen TEXT NULL,
+                fecha_creada DATE NOT NULL
+            )
+        """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS proyectos_institucionales (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                titulo VARCHAR(255) NOT NULL,
+                estado ENUM('En curso', 'Finalizado') NOT NULL DEFAULT 'En curso',
+                avance INT NOT NULL DEFAULT 0,
+                area VARCHAR(255) NOT NULL,
+                descripcion TEXT NOT NULL,
+                imagen TEXT NULL,
+                fecha_creada DATE NOT NULL
+            )
+        """)
+        mysql.connection.commit()
+    except Exception as e:
+        print("AVISO TABLAS INSTITUCIONALES:", str(e), flush=True)
+    finally:
+        if cursor:
+            cursor.close()
+
+
+def procesar_imagen_institucional(archivo, imagen_texto):
+    if archivo and archivo.filename:
+        if not extension_permitida(archivo.filename):
+            return None, ("Formato no permitido. Usá png, jpg, jpeg, gif o webp.", 400)
+        ext = archivo.filename.rsplit(".", 1)[1].lower()
+        nombre_archivo = f"{uuid.uuid4().hex}.{ext}"
+        os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+        archivo.save(os.path.join(UPLOAD_FOLDER, nombre_archivo))
+        return construir_url_archivo(nombre_archivo), None
+
+    limpio = str(imagen_texto or "").strip()
+    if limpio:
+        return limpio, None
+    return "../multimedia/logo/logo-alcal.png", None
+
+
+# ---------- CRUD ARTICULACIÓN ----------
+@app.route("/api/articulacion", methods=["GET", "POST", "OPTIONS"])
+def gestionar_articulacion():
+    if request.method == "OPTIONS":
+        return "", 200
+
+    asegurar_tablas_institucionales()
+    cursor = None
+    try:
+        cursor = mysql.connection.cursor()
+
+        if request.method == "GET":
+            cursor.execute("""
+                SELECT id, nombre, categoria, eje, boton, descripcion, imagen
+                FROM articulaciones
+                ORDER BY id DESC
+            """)
+            filas = cursor.fetchall()
+            articulaciones = [
+                {
+                    "id": f[0],
+                    "nombre": f[1],
+                    "categoria": f[2],
+                    "eje": f[3],
+                    "boton": f[4],
+                    "desc": f[5],
+                    "img": f[6] or "../multimedia/logo/logo-alcal.png"
+                }
+                for f in filas
+            ]
+            return jsonify({"articulaciones": articulaciones}), 200
+
+        _, _, error_auth = autorizar_personal_administrativo()
+        if error_auth:
+            return error_auth
+
+        if request.content_type and "multipart/form-data" in request.content_type:
+            fuente = request.form
+            archivo = request.files.get("imagen_file")
+        else:
+            fuente = request.get_json(silent=True) or {}
+            archivo = None
+
+        nombre = str(fuente.get("nombre") or "").strip()
+        categoria = str(fuente.get("categoria") or "universidades").strip().lower()
+        eje = str(fuente.get("eje") or "").strip()
+        boton = str(fuente.get("boton") or "Ver detalles del convenio").strip()
+        desc = str(fuente.get("desc") or "").strip()
+
+        if categoria not in ("universidades", "empresas", "comunidad"):
+            categoria = "universidades"
+
+        if not nombre or not eje or not desc:
+            return jsonify({"error": "Título, eje de trabajo y descripción son obligatorios."}), 400
+
+        url_imagen, err_img = procesar_imagen_institucional(archivo, fuente.get("img"))
+        if err_img:
+            return jsonify({"error": err_img[0]}), err_img[1]
+
+        cursor.execute("""
+            INSERT INTO articulaciones (nombre, categoria, eje, boton, descripcion, imagen, fecha_creada)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+        """, (nombre, categoria, eje, boton, desc, url_imagen, date.today().isoformat()))
+        mysql.connection.commit()
+
+        return jsonify({
+            "mensaje": "Articulación guardada correctamente.",
+            "id": cursor.lastrowid
+        }), 201
+
+    except Exception as e:
+        if mysql and getattr(mysql, "connection", None):
+            mysql.connection.rollback()
+        print("ERROR EN /api/articulacion:", repr(e), flush=True)
+        return jsonify({"error": f"Error al procesar articulación: {str(e)}"}), 500
+    finally:
+        if cursor:
+            cursor.close()
+
+
+@app.route("/api/articulacion/<int:art_id>", methods=["PUT", "DELETE", "OPTIONS"])
+def modificar_eliminar_articulacion(art_id):
+    if request.method == "OPTIONS":
+        return "", 200
+
+    _, _, error_auth = autorizar_personal_administrativo()
+    if error_auth:
+        return error_auth
+
+    asegurar_tablas_institucionales()
+    cursor = None
+    try:
+        cursor = mysql.connection.cursor()
+
+        if request.method == "DELETE":
+            cursor.execute("DELETE FROM articulaciones WHERE id = %s", (art_id,))
+            mysql.connection.commit()
+            if cursor.rowcount == 0:
+                return jsonify({"error": "Registro no encontrado."}), 404
+            return jsonify({"mensaje": "Articulación eliminada correctamente."}), 200
+
+        if request.content_type and "multipart/form-data" in request.content_type:
+            fuente = request.form
+            archivo = request.files.get("imagen_file")
+        else:
+            fuente = request.get_json(silent=True) or {}
+            archivo = None
+
+        nombre = str(fuente.get("nombre") or "").strip()
+        categoria = str(fuente.get("categoria") or "universidades").strip().lower()
+        eje = str(fuente.get("eje") or "").strip()
+        boton = str(fuente.get("boton") or "Ver detalles del convenio").strip()
+        desc = str(fuente.get("desc") or "").strip()
+
+        if categoria not in ("universidades", "empresas", "comunidad"):
+            categoria = "universidades"
+
+        if not nombre or not eje or not desc:
+            return jsonify({"error": "Título, eje de trabajo y descripción son obligatorios."}), 400
+
+        url_imagen, err_img = procesar_imagen_institucional(archivo, fuente.get("img"))
+        if err_img:
+            return jsonify({"error": err_img[0]}), err_img[1]
+
+        cursor.execute("""
+            UPDATE articulaciones
+            SET nombre = %s, categoria = %s, eje = %s, boton = %s, descripcion = %s, imagen = %s
+            WHERE id = %s
+        """, (nombre, categoria, eje, boton, desc, url_imagen, art_id))
+        mysql.connection.commit()
+
+        if cursor.rowcount == 0:
+            return jsonify({"error": "Registro no encontrado."}), 404
+
+        return jsonify({"mensaje": "Articulación actualizada correctamente."}), 200
+
+    except Exception as e:
+        if mysql and getattr(mysql, "connection", None):
+            mysql.connection.rollback()
+        print("ERROR EN /api/articulacion/<id>:", repr(e), flush=True)
+        return jsonify({"error": f"Error al actualizar/eliminar articulación: {str(e)}"}), 500
+    finally:
+        if cursor:
+            cursor.close()
+
+
+# ---------- CRUD PROYECTOS INSTITUCIONALES ----------
+@app.route("/api/proyectos", methods=["GET", "POST", "OPTIONS"])
+def gestionar_proyectos_institucionales():
+    if request.method == "OPTIONS":
+        return "", 200
+
+    asegurar_tablas_institucionales()
+    cursor = None
+    try:
+        cursor = mysql.connection.cursor()
+
+        if request.method == "GET":
+            cursor.execute("""
+                SELECT id, titulo, estado, avance, area, descripcion, imagen
+                FROM proyectos_institucionales
+                ORDER BY id DESC
+            """)
+            filas = cursor.fetchall()
+            proyectos = [
+                {
+                    "id": f[0],
+                    "titulo": f[1],
+                    "estado": f[2],
+                    "avance": int(f[3] or 0),
+                    "area": f[4],
+                    "desc": f[5],
+                    "img": f[6] or "../multimedia/logo/logo-alcal.png"
+                }
+                for f in filas
+            ]
+            return jsonify({"proyectos": proyectos}), 200
+
+        _, _, error_auth = autorizar_personal_administrativo()
+        if error_auth:
+            return error_auth
+
+        fuente = request.get_json(silent=True) or {}
+        titulo = str(fuente.get("titulo") or "").strip()
+        estado = str(fuente.get("estado") or "En curso").strip()
+        avance = max(0, min(100, int(fuente.get("avance") or 0)))
+        area = str(fuente.get("area") or "").strip()
+        desc = str(fuente.get("desc") or "").strip()
+        img = str(fuente.get("img") or "../multimedia/logo/logo-alcal.png").strip()
+
+        if estado not in ("En curso", "Finalizado"):
+            estado = "En curso"
+
+        if not titulo or not area or not desc:
+            return jsonify({"error": "Título, área y descripción son obligatorios."}), 400
+
+        cursor.execute("""
+            INSERT INTO proyectos_institucionales (titulo, estado, avance, area, descripcion, imagen, fecha_creada)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+        """, (titulo, estado, avance, area, desc, img, date.today().isoformat()))
+        mysql.connection.commit()
+
+        return jsonify({
+            "mensaje": "Proyecto guardado correctamente.",
+            "id": cursor.lastrowid
+        }), 201
+
+    except Exception as e:
+        if mysql and getattr(mysql, "connection", None):
+            mysql.connection.rollback()
+        print("ERROR EN /api/proyectos:", repr(e), flush=True)
+        return jsonify({"error": f"Error al procesar proyecto: {str(e)}"}), 500
+    finally:
+        if cursor:
+            cursor.close()
+
+
+@app.route("/api/proyectos/<int:proy_id>", methods=["PUT", "DELETE", "OPTIONS"])
+def modificar_eliminar_proyecto_institucional(proy_id):
+    if request.method == "OPTIONS":
+        return "", 200
+
+    _, _, error_auth = autorizar_personal_administrativo()
+    if error_auth:
+        return error_auth
+
+    asegurar_tablas_institucionales()
+    cursor = None
+    try:
+        cursor = mysql.connection.cursor()
+
+        if request.method == "DELETE":
+            cursor.execute("DELETE FROM proyectos_institucionales WHERE id = %s", (proy_id,))
+            mysql.connection.commit()
+            if cursor.rowcount == 0:
+                return jsonify({"error": "Proyecto no encontrado."}), 404
+            return jsonify({"mensaje": "Proyecto eliminado correctamente."}), 200
+
+        fuente = request.get_json(silent=True) or {}
+        titulo = str(fuente.get("titulo") or "").strip()
+        estado = str(fuente.get("estado") or "En curso").strip()
+        avance = max(0, min(100, int(fuente.get("avance") or 0)))
+        area = str(fuente.get("area") or "").strip()
+        desc = str(fuente.get("desc") or "").strip()
+        img = str(fuente.get("img") or "../multimedia/logo/logo-alcal.png").strip()
+
+        if estado not in ("En curso", "Finalizado"):
+            estado = "En curso"
+
+        if not titulo or not area or not desc:
+            return jsonify({"error": "Título, área y descripción son obligatorios."}), 400
+
+        cursor.execute("""
+            UPDATE proyectos_institucionales
+            SET titulo = %s, estado = %s, avance = %s, area = %s, descripcion = %s, imagen = %s
+            WHERE id = %s
+        """, (titulo, estado, avance, area, desc, img, proy_id))
+        mysql.connection.commit()
+
+        if cursor.rowcount == 0:
+            return jsonify({"error": "Proyecto no encontrado."}), 404
+
+        return jsonify({"mensaje": "Proyecto actualizado correctamente."}), 200
+
+    except Exception as e:
+        if mysql and getattr(mysql, "connection", None):
+            mysql.connection.rollback()
+        print("ERROR EN /api/proyectos/<id>:", repr(e), flush=True)
+        return jsonify({"error": f"Error al actualizar/eliminar proyecto: {str(e)}"}), 500
+    finally:
+        if cursor:
+            cursor.close()
 
 
 if __name__ == "__main__":
