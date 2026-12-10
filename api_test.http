@@ -1,10 +1,12 @@
 @URL = https://railway-asistencia-production.up.railway.app
-@token = eyJ1c2VyX2lkIjo2LCJqdGkiOiJjN2FmYjI1NTNhMTk0NjJiODZkNzQ0ODQzYTVjYzBiMSJ9.axmrmQ.PHQDn4Axnk9g8ucXEkNGH0tTqp8
+@token_admin = eyJ1c2VyX2lkIjo2LCJqdGkiOiJjN2FmYjI1NTNhMTk0NjJiODZkNzQ0ODQzYTVjYzBiMSJ9.axmrmQ.PHQDn4Axnk9g8ucXEkNGH0tTqp8
+@token_alumno = PEGA_AQUI_EL_TOKEN_DE_UN_ALUMNO_ACTIVO
+
 ### ==========================================
 ### 0. LOGIN, SESIONES, PERFIL Y EXALUMNOS
 ### ==========================================
 
-### Login Secretaría (copiá el "token" de la respuesta y pegalo en @token arriba)
+### Login Secretaría / Admin (copiá el "token" de la respuesta y pegalo en @token_admin)
 POST {{URL}}/login
 Content-Type: application/json
 
@@ -13,13 +15,22 @@ Content-Type: application/json
   "password": "alumno4209"
 }
 
+### Login Alumno (copiá el "token" de la respuesta y pegalo en @token_alumno)
+POST {{URL}}/login
+Content-Type: application/json
+
+{
+  "email": "alumno@sagradoalcal.edu.ar",
+  "password": "tu_password"
+}
+
 ### Ver perfil del usuario autenticado
 GET {{URL}}/perfil
-Authorization: Bearer {{token}}
+Authorization: Bearer {{token_admin}}
 
 ### Actualizar perfil / teléfono
 PUT {{URL}}/perfil
-Authorization: Bearer {{token}}
+Authorization: Bearer {{token_admin}}
 Content-Type: application/json
 
 {
@@ -28,19 +39,19 @@ Content-Type: application/json
 
 ### Ver exalumnos unificados con sesión activa y seguimiento en MySQL
 GET {{URL}}/api/administracion/sesiones-exalumnos
-Authorization: Bearer {{token}}
+Authorization: Bearer {{token_admin}}
 
 ### Listar egresados (administración)
 GET {{URL}}/api/administracion/egresados
-Authorization: Bearer {{token}}
+Authorization: Bearer {{token_admin}}
 
 ### Ver ficha de un egresado por perfil_id (cambiá 2 por el idperfil real)
 GET {{URL}}/api/administracion/egresados/2
-Authorization: Bearer {{token}}
+Authorization: Bearer {{token_admin}}
 
 ### Registrar contacto con egresado (cambiá 2 por el idperfil real)
 POST {{URL}}/api/administracion/egresados/2/contactos
-Authorization: Bearer {{token}}
+Authorization: Bearer {{token_admin}}
 Content-Type: application/json
 
 {
@@ -50,19 +61,19 @@ Content-Type: application/json
 
 ### Listar exalumnos en Secretaría (materias pendientes)
 GET {{URL}}/api/secretaria/exalumnos
-Authorization: Bearer {{token}}
+Authorization: Bearer {{token_admin}}
 
 ### Ver materias y pendientes de un exalumno (cambiá usuario_id por el real)
 GET {{URL}}/api/secretaria/exalumnos/2/materias
-Authorization: Bearer {{token}}
+Authorization: Bearer {{token_admin}}
 
 ### Ver exalumnos inscriptos a mesas (Secretaría)
 GET {{URL}}/api/secretaria/inscriptos
-Authorization: Bearer {{token}}
+Authorization: Bearer {{token_admin}}
 
 ### Cerrar sesión (marca activa = 0 en sesiones_usuario)
 POST {{URL}}/logout
-Authorization: Bearer {{token}}
+Authorization: Bearer {{token_admin}}
 
 
 ### ==========================================
@@ -129,7 +140,7 @@ GET {{URL}}/api/alumnos
 
 ### Registrar nueva asistencia (requiere token)
 POST {{URL}}/nueva_asistencia
-Authorization: Bearer {{token}}
+Authorization: Bearer {{token_admin}}
 Content-Type: application/json
 
 {
@@ -138,7 +149,7 @@ Content-Type: application/json
   "opcionSeleccionada": 1
 }
 
-### Aviso de asistencia / notificación
+### Aviso de asistencia / notificación puntual
 POST {{URL}}/nueva_notificacion
 Content-Type: application/json
 
@@ -154,22 +165,61 @@ GET {{URL}}/probar_conexion_db
 
 
 ### ==========================================
-### 2. NOVEDADES
+### 2. NOVEDADES Y NOTIFICACIONES INTERNAS
 ### ==========================================
+
+### Catálogos de modalidades y cursos para segmentación
+GET {{URL}}/api/notificaciones/catalogos
 
 ### Listar novedades
 GET {{URL}}/api/novedades
 
-### Crear novedad de prueba (requiere token admin)
+### Crear novedad general (genera notificaciones internas tipo "novedad")
 POST {{URL}}/api/novedades
-Authorization: Bearer {{token}}
+Authorization: Bearer {{token_admin}}
 Content-Type: application/json
 
 {
-  "titulo": "Hola, esto es el colegio",
-  "descripcion": "Colegio instituto sagrado alcal",
-  "imagen": ""
+  "titulo": "Aviso general del colegio",
+  "descripcion": "Recordatorio importante para toda la comunidad educativa.",
+  "imagen": "",
+  "alcance": "general"
 }
+
+### Crear novedad segmentada por curso / modalidad / año
+POST {{URL}}/api/novedades
+Authorization: Bearer {{token_admin}}
+Content-Type: application/json
+
+{
+  "titulo": "Aviso para el curso seleccionado",
+  "descripcion": "Información específica para los alumnos del curso indicado.",
+  "imagen": "",
+  "alcance": "segmentada",
+  "modalidad_id": null,
+  "anio_objetivo": null,
+  "curso_id": 1
+}
+
+### Eliminar novedad por ID (cambiá 1 por el id real)
+DELETE {{URL}}/api/novedades/1
+Authorization: Bearer {{token_admin}}
+
+### [ALUMNO] Listar notificaciones internas (incluye novedades y eventos)
+GET {{URL}}/api/notificaciones?page=1&per_page=20
+Authorization: Bearer {{token_alumno}}
+
+### [ALUMNO] Contador de notificaciones no leídas
+GET {{URL}}/api/notificaciones/no-leidas/count
+Authorization: Bearer {{token_alumno}}
+
+### [ALUMNO] Marcar una notificación como leída (cambiá 1 por idnotificacion)
+PATCH {{URL}}/api/notificaciones/1/leida
+Authorization: Bearer {{token_alumno}}
+
+### [ALUMNO] Marcar todas las notificaciones como leídas
+PATCH {{URL}}/api/notificaciones/leidas
+Authorization: Bearer {{token_alumno}}
 
 
 ### ==========================================
@@ -180,9 +230,9 @@ Content-Type: application/json
 GET {{URL}}/api/calendario
 Accept: application/json
 
-### Crear un nuevo evento en el calendario (requiere token admin)
+### Crear un nuevo evento en el calendario (genera notificación tipo "evento")
 POST {{URL}}/api/calendario
-Authorization: Bearer {{token}}
+Authorization: Bearer {{token_admin}}
 Content-Type: application/json
 
 {
@@ -191,12 +241,13 @@ Content-Type: application/json
   "hora_inicio": "09:00",
   "hora_fin": "11:00",
   "tipo": "azul",
-  "descripcion": "Evaluación del segundo cuatrimestre"
+  "descripcion": "Evaluación del segundo cuatrimestre",
+  "alcance": "general"
 }
 
-### Actualizar un evento existente (reemplazá 1 por el id real)
+### Actualizar un evento existente (notificar_cambio: true genera "evento_actualizado")
 PUT {{URL}}/api/calendario/1
-Authorization: Bearer {{token}}
+Authorization: Bearer {{token_admin}}
 Content-Type: application/json
 
 {
@@ -205,12 +256,14 @@ Content-Type: application/json
   "hora_inicio": "10:00",
   "hora_fin": "12:00",
   "tipo": "azul",
-  "descripcion": "Nuevo horario confirmado por Secretaría"
+  "descripcion": "Nuevo horario confirmado por Secretaría",
+  "alcance": "general",
+  "notificar_cambio": true
 }
 
 ### Eliminar un evento (reemplazá 1 por el id real)
 DELETE {{URL}}/api/calendario/1
-Authorization: Bearer {{token}}
+Authorization: Bearer {{token_admin}}
 Accept: application/json
 
 
@@ -228,7 +281,7 @@ Accept: application/json
 
 ### Crear oferta institucional (requiere token admin)
 POST {{URL}}/api/bolsa/ofertas
-Authorization: Bearer {{token}}
+Authorization: Bearer {{token_admin}}
 Content-Type: application/json
 
 {
@@ -248,7 +301,7 @@ Content-Type: application/json
 
 ### Crear oferta general (requiere token admin)
 POST {{URL}}/api/bolsa/ofertas
-Authorization: Bearer {{token}}
+Authorization: Bearer {{token_admin}}
 Content-Type: application/json
 
 {
@@ -269,7 +322,7 @@ Accept: application/json
 
 ### Editar oferta completa (cambiá 1 por el id real)
 PUT {{URL}}/api/bolsa/ofertas/1
-Authorization: Bearer {{token}}
+Authorization: Bearer {{token_admin}}
 Content-Type: application/json
 
 {
@@ -280,7 +333,7 @@ Content-Type: application/json
 
 ### Cambiar estado de oferta (cambiá 1 por el id real)
 PATCH {{URL}}/api/bolsa/ofertas/1/estado
-Authorization: Bearer {{token}}
+Authorization: Bearer {{token_admin}}
 Content-Type: application/json
 
 {
@@ -325,17 +378,17 @@ Content-Type: application/json
 
 ### Listar postulaciones en panel administrativo - Bolsa Institucional (requiere token admin)
 GET {{URL}}/api/bolsa/postulaciones?tipo_bolsa=institucional
-Authorization: Bearer {{token}}
+Authorization: Bearer {{token_admin}}
 Accept: application/json
 
 ### Listar postulaciones en panel administrativo - Bolsa General (requiere token admin)
 GET {{URL}}/api/bolsa/postulaciones?tipo_bolsa=general
-Authorization: Bearer {{token}}
+Authorization: Bearer {{token_admin}}
 Accept: application/json
 
 ### Guardar postulación -> pasa a "revision" (cambiá 1 por el id real)
 PATCH {{URL}}/api/bolsa/postulaciones/1/estado
-Authorization: Bearer {{token}}
+Authorization: Bearer {{token_admin}}
 Content-Type: application/json
 
 {
@@ -344,7 +397,7 @@ Content-Type: application/json
 
 ### Rechazar postulación -> pasa a "rechazada" (cambiá 1 por el id real)
 PATCH {{URL}}/api/bolsa/postulaciones/1/estado
-Authorization: Bearer {{token}}
+Authorization: Bearer {{token_admin}}
 Content-Type: application/json
 
 {
@@ -353,50 +406,8 @@ Content-Type: application/json
 
 ### Eliminar postulación de prueba (cambiá 1 por el id real)
 DELETE {{URL}}/api/bolsa/postulaciones/1
-Authorization: Bearer {{token}}
+Authorization: Bearer {{token_admin}}
 
 ### Eliminar oferta de prueba (cambiá 1 por el id real)
 DELETE {{URL}}/api/bolsa/ofertas/1
-Authorization: Bearer {{token}}
-
-
-### ==========================================
-### 5. FCM DISPOSITIVOS Y NOVEDADES SEGMENTADAS
-### ==========================================
-
-### Registrar/actualizar token FCM del dispositivo autenticado
-POST {{URL}}/api/dispositivos/fcm
-Authorization: Bearer {{token}}
-Content-Type: application/json
-
-{
-  "fcm_token": "TOKEN_FCM_DE_PRUEBA_DEL_DISPOSITIVO",
-  "plataforma": "android"
-}
-
-### Crear novedad general (envía push a alumnos con token activo)
-POST {{URL}}/api/novedades
-Authorization: Bearer {{token}}
-Content-Type: application/json
-
-{
-  "titulo": "Aviso general del colegio",
-  "descripcion": "Recordatorio importante para toda la comunidad educativa.",
-  "imagen": "",
-  "alcance": "general"
-}
-
-### Crear novedad segmentada por curso / modalidad / año
-POST {{URL}}/api/novedades
-Authorization: Bearer {{token}}
-Content-Type: application/json
-
-{
-  "titulo": "Aviso para el curso seleccionado",
-  "descripcion": "Información específica para los alumnos del curso indicado.",
-  "imagen": "",
-  "alcance": "segmentada",
-  "modalidad_id": "",
-  "anio_objetivo": "",
-  "curso_id": "1"
-}
+Authorization: Bearer {{token_admin}}
