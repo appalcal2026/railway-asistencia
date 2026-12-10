@@ -716,9 +716,57 @@ def mis_notificaciones():
 # ============================================================
 
 TIPOS_NOTIFICACION_INTERNA = ("novedad", "evento", "evento_actualizado")
+_ESQUEMA_NOTIF_VERIFICADO = False
+
+
+def asegurar_esquema_notificaciones(cursor):
+    global _ESQUEMA_NOTIF_VERIFICADO
+    if _ESQUEMA_NOTIF_VERIFICADO:
+        return
+
+    try:
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS novedades (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                titulo VARCHAR(255) NOT NULL,
+                descripcion VARCHAR(255) NOT NULL,
+                fecha_creada VARCHAR(45),
+                imagen TEXT,
+                alcance VARCHAR(20) NOT NULL DEFAULT 'general',
+                modalidad_id INT NULL,
+                anio_objetivo INT NULL,
+                curso_id INT NULL
+            )
+        """)
+    except Exception:
+        pass
+
+    columnas_extra = [
+        ("tipo", "VARCHAR(40) NOT NULL DEFAULT 'asistencia'"),
+        ("referencia_id", "INT NULL"),
+        ("version_evento", "INT NOT NULL DEFAULT 1"),
+        ("leida", "TINYINT(1) NOT NULL DEFAULT 0"),
+        ("fecha_lectura", "DATETIME NULL"),
+    ]
+    for col, definicion in columnas_extra:
+        try:
+            cursor.execute(f"ALTER TABLE notificacion ADD COLUMN {col} {definicion}")
+        except Exception:
+            pass
+
+    try:
+        cursor.execute("""
+            CREATE UNIQUE INDEX uq_notif_alumno_ref_ver
+            ON notificacion (Alumno_idAlumno, tipo, referencia_id, version_evento)
+        """)
+    except Exception:
+        pass
+
+    _ESQUEMA_NOTIF_VERIFICADO = True
 
 
 def alumno_autenticado_para_notificaciones(user_id, cursor):
+    asegurar_esquema_notificaciones(cursor)
     rol, error = obtener_rol_usuario_actual(user_id)
     if error:
         return None, error
@@ -786,16 +834,58 @@ def normalizar_segmentacion(datos):
     }
 
 
+def obtener_etiquetas_segmentacion(cursor, criterios):
+    seg = normalizar_segmentacion(criterios)
+    modalidad_nombre = ""
+    curso_nombre = ""
+
+    if seg.get("modalidad_id"):
+        cursor.execute(
+            "SELECT nombre_modalidad FROM modalidad WHERE idmodalidad = %s LIMIT 1",
+            (seg["modalidad_id"],)
+        )
+        fila_mod = cursor.fetchone()
+        if fila_mod and fila_mod[0]:
+            modalidad_nombre = str(fila_mod[0]).strip()
+
+    if seg.get("curso_id"):
+        cursor.execute("""
+            SELECT c.nombre_curso, m.nombre_modalidad
+            FROM cursos c
+            LEFT JOIN modalidad m ON m.idmodalidad = c.modalidad_idmodalidad
+            WHERE c.idCursos = %s
+            LIMIT 1
+        """, (seg["curso_id"],))
+        fila_cur = cursor.fetchone()
+        if fila_cur:
+            if fila_cur[0]:
+                curso_nombre = str(fila_cur[0]).strip()
+            if not modalidad_nombre and fila_cur[1]:
+                modalidad_nombre = str(fila_cur[1]).strip()
+
+    if not modalidad_nombre and seg["alcance"] == "general":
+        modalidad_nombre = "General"
+
+    return {
+        "alcance": seg["alcance"],
+        "modalidad_id": seg.get("modalidad_id"),
+        "modalidad_nombre": modalidad_nombre,
+        "curso_id": seg.get("curso_id"),
+        "curso_nombre": curso_nombre,
+        "anio_objetivo": seg.get("anio_objetivo")
+    }
+
+
 def obtener_destinatarios(cursor, criterios):
     """
     Calcula los idAlumno destinatarios en MySQL de forma parametrizada.
-    Solo incluye alumnos (no exalumnos).
+    Excluye exalumnos.
     """
     seg = normalizar_segmentacion(criterios)
 
     condiciones = [
-        "u.idAlumno IS NOT NULL",
-        "LOWER(TRIM(COALESCE(r.nombre_rol, ''))) = 'alumno'",
+        "a.idAlumno IS NOT NULL",
+        "(r.nombre_rol IS NULL OR LOWER(TRIM(r.nombre_rol)) = 'alumno')",
         "(p.es_exalumno IS NULL OR p.es_exalumno = 0)"
     ]
     parametros = []
@@ -810,17 +900,20 @@ def obtener_destinatarios(cursor, criterios):
             parametros.extend([seg["modalidad_id"], seg["modalidad_id"]])
 
         if seg["anio_objetivo"] is not None:
-            condiciones.append("CAST(REGEXP_SUBSTR(TRIM(c.nombre_curso), '^[0-9]+') AS UNSIGNED) = %s")
+            condiciones.append(
+                "CAST(REGEXP_SUBSTR(TRIM(COALESCE(c.nombre_curso, '')), '^[0-9]+') AS UNSIGNED) = %s"
+            )
             parametros.append(seg["anio_objetivo"])
 
     sql = f"""
         SELECT DISTINCT a.idAlumno
-        FROM usuario u
-        INNER JOIN roles r
+        FROM alumno a
+        LEFT JOIN usuario u
+            ON u.idAlumno = a.idAlumno
+           OR (u.idAlumno IS NULL AND u.email IS NOT NULL AND a.email IS NOT NULL AND LOWER(TRIM(u.email)) = LOWER(TRIM(a.email)))
+        LEFT JOIN roles r
             ON r.idINT = u.rol_id
-        INNER JOIN alumno a
-            ON a.idAlumno = u.idAlumno
-        INNER JOIN cursos c
+        LEFT JOIN cursos c
             ON c.idCursos = a.Cursos_idCursos
         LEFT JOIN modalidad m
             ON m.idmodalidad = COALESCE(a.modalidad_idmodalidad, c.modalidad_idmodalidad)
@@ -845,6 +938,7 @@ def generar_notificaciones_internas(cursor, tipo, referencia_id, titulo, mensaje
     if tipo not in TIPOS_NOTIFICACION_INTERNA:
         raise ValueError("Tipo de notificación interno no válido.")
 
+    asegurar_esquema_notificaciones(cursor)
     destinatarios = obtener_destinatarios(cursor, criterios)
     titulo_limpio = str(titulo or "").strip()[:255]
     mensaje_limpio = str(mensaje or "").strip()
@@ -885,6 +979,7 @@ def generar_notificaciones_internas(cursor, tipo, referencia_id, titulo, mensaje
 
 
 def consultar_notificaciones_alumno(cursor, alumno_id, notificacion_id=None, limit=None, offset=0):
+    asegurar_esquema_notificaciones(cursor)
     filtro_id = " AND n.idnotificacion = %s" if notificacion_id is not None else ""
     paginacion = " LIMIT %s OFFSET %s" if limit is not None else ""
 
@@ -914,6 +1009,12 @@ def consultar_notificaciones_alumno(cursor, alumno_id, notificacion_id=None, lim
             nov.descripcion,
             nov.fecha_creada,
             nov.imagen,
+            nov.alcance,
+            nov.modalidad_id,
+            nov.anio_objetivo,
+            nov.curso_id,
+            COALESCE(m_nov.nombre_modalidad, mc_nov.nombre_modalidad, '') AS modalidad_nov,
+            COALESCE(c_nov.nombre_curso, '') AS curso_nov,
             cal.id,
             cal.titulo,
             cal.fecha,
@@ -921,13 +1022,31 @@ def consultar_notificaciones_alumno(cursor, alumno_id, notificacion_id=None, lim
             cal.hora_fin,
             cal.tipo,
             cal.descripcion,
-            cal.version
+            cal.version,
+            cal.alcance,
+            cal.modalidad_id,
+            cal.anio_objetivo,
+            cal.curso_id,
+            COALESCE(m_cal.nombre_modalidad, mc_cal.nombre_modalidad, '') AS modalidad_cal,
+            COALESCE(c_cal.nombre_curso, '') AS curso_cal
         FROM notificacion n
         LEFT JOIN novedades nov
             ON n.tipo = 'novedad' AND nov.id = n.referencia_id
+        LEFT JOIN modalidad m_nov
+            ON m_nov.idmodalidad = nov.modalidad_id
+        LEFT JOIN cursos c_nov
+            ON c_nov.idCursos = nov.curso_id
+        LEFT JOIN modalidad mc_nov
+            ON mc_nov.idmodalidad = c_nov.modalidad_idmodalidad
         LEFT JOIN calendario cal
             ON n.tipo IN ('evento', 'evento_actualizado', 'calendario')
            AND cal.id = n.referencia_id
+        LEFT JOIN modalidad m_cal
+            ON m_cal.idmodalidad = cal.modalidad_id
+        LEFT JOIN cursos c_cal
+            ON c_cal.idCursos = cal.curso_id
+        LEFT JOIN modalidad mc_cal
+            ON mc_cal.idmodalidad = c_cal.modalidad_idmodalidad
         WHERE n.Alumno_idAlumno = %s {filtro_id}
         {order_and_limit}
     """, sql_params)
@@ -937,25 +1056,41 @@ def consultar_notificaciones_alumno(cursor, alumno_id, notificacion_id=None, lim
         tipo = str(fila[4] or "asistencia")
         contenido = None
         if tipo == "novedad" and fila[9] is not None:
+            alcance_nov = str(fila[14] or "general")
+            mod_nov = str(fila[18] or "").strip() or ("General" if alcance_nov == "general" else "")
             contenido = {
                 "id": fila[9],
                 "tipo": "novedad",
                 "titulo": fila[10] or "",
                 "descripcion": fila[11] or "",
                 "fecha": str(fila[12] or ""),
-                "imagen": fila[13] or ""
+                "imagen": fila[13] or "",
+                "alcance": alcance_nov,
+                "modalidad_id": fila[15],
+                "anio_objetivo": fila[16],
+                "curso_id": fila[17],
+                "modalidad_nombre": mod_nov,
+                "curso_nombre": str(fila[19] or "").strip()
             }
-        elif tipo in ("evento", "evento_actualizado", "calendario") and fila[14] is not None:
+        elif tipo in ("evento", "evento_actualizado", "calendario") and fila[20] is not None:
+            alcance_cal = str(fila[28] or "general")
+            mod_cal = str(fila[32] or "").strip() or ("General" if alcance_cal == "general" else "")
             contenido = {
-                "id": fila[14],
+                "id": fila[20],
                 "tipo": tipo,
-                "titulo": fila[15] or "",
-                "fecha": str(fila[16] or ""),
-                "hora_inicio": str(fila[17] or ""),
-                "hora_fin": str(fila[18] or ""),
-                "tipo_evento": fila[19] or "",
-                "descripcion": fila[20] or "",
-                "version": fila[21] if fila[21] is not None else 1
+                "titulo": fila[21] or "",
+                "fecha": str(fila[22] or ""),
+                "hora_inicio": str(fila[23] or ""),
+                "hora_fin": str(fila[24] or ""),
+                "tipo_evento": fila[25] or "",
+                "descripcion": fila[26] or "",
+                "version": fila[27] if fila[27] is not None else 1,
+                "alcance": alcance_cal,
+                "modalidad_id": fila[29],
+                "anio_objetivo": fila[30],
+                "curso_id": fila[31],
+                "modalidad_nombre": mod_cal,
+                "curso_nombre": str(fila[33] or "").strip()
             }
 
         resultado.append({
@@ -1479,16 +1614,27 @@ def gestionar_novedades():
     if request.method == "OPTIONS":
         return "", 200
 
+    _, _, error_auth = autorizar_personal_administrativo()
+    if request.method == "POST" and error_auth:
+        return error_auth
+
     cursor = None
     try:
         cursor = mysql.connection.cursor()
+        asegurar_esquema_notificaciones(cursor)
 
         if request.method == "GET":
             cursor.execute("""
-                SELECT id, titulo, descripcion, fecha_creada, imagen,
-                       alcance, modalidad_id, anio_objetivo, curso_id
-                FROM novedades
-                ORDER BY id DESC
+                SELECT
+                    n.id, n.titulo, n.descripcion, n.fecha_creada, n.imagen,
+                    n.alcance, n.modalidad_id, n.anio_objetivo, n.curso_id,
+                    COALESCE(m.nombre_modalidad, mc.nombre_modalidad, '') AS modalidad_nombre,
+                    COALESCE(c.nombre_curso, '') AS curso_nombre
+                FROM novedades n
+                LEFT JOIN modalidad m ON m.idmodalidad = n.modalidad_id
+                LEFT JOIN cursos c ON c.idCursos = n.curso_id
+                LEFT JOIN modalidad mc ON mc.idmodalidad = c.modalidad_idmodalidad
+                ORDER BY n.id DESC
             """)
             filas = cursor.fetchall()
             novedades = [
@@ -1501,15 +1647,13 @@ def gestionar_novedades():
                     "alcance": str(fila[5] or "general"),
                     "modalidad_id": fila[6],
                     "anio_objetivo": fila[7],
-                    "curso_id": fila[8]
+                    "curso_id": fila[8],
+                    "modalidad_nombre": str(fila[9] or "").strip() or ("General" if str(fila[5] or "general") == "general" else ""),
+                    "curso_nombre": str(fila[10] or "").strip()
                 }
                 for fila in filas
             ]
             return jsonify({"novedades": novedades}), 200
-
-        _, _, error_auth = autorizar_personal_administrativo()
-        if error_auth:
-            return error_auth
 
         if request.content_type and "multipart/form-data" in request.content_type:
             titulo = str(request.form.get("titulo") or "").strip()
@@ -1581,6 +1725,7 @@ def gestionar_novedades():
             segmentacion["curso_id"]
         ))
         nuevo_id = cursor.lastrowid
+        etiquetas = obtener_etiquetas_segmentacion(cursor, segmentacion)
 
         resumen_notif = generar_notificaciones_internas(
             cursor=cursor,
@@ -1605,7 +1750,9 @@ def gestionar_novedades():
                 "descripcion": descripcion,
                 "fecha_creada": fecha_str,
                 "imagen": url_imagen or "",
-                **segmentacion
+                **segmentacion,
+                "modalidad_nombre": etiquetas["modalidad_nombre"],
+                "curso_nombre": etiquetas["curso_nombre"]
             }
         }), 201
 
@@ -1635,10 +1782,16 @@ def obtener_o_eliminar_novedad(novedad_id):
 
         if request.method == "GET":
             cursor.execute("""
-                SELECT id, titulo, descripcion, fecha_creada, imagen,
-                       alcance, modalidad_id, anio_objetivo, curso_id
-                FROM novedades
-                WHERE id = %s
+                SELECT
+                    n.id, n.titulo, n.descripcion, n.fecha_creada, n.imagen,
+                    n.alcance, n.modalidad_id, n.anio_objetivo, n.curso_id,
+                    COALESCE(m.nombre_modalidad, mc.nombre_modalidad, '') AS modalidad_nombre,
+                    COALESCE(c.nombre_curso, '') AS curso_nombre
+                FROM novedades n
+                LEFT JOIN modalidad m ON m.idmodalidad = n.modalidad_id
+                LEFT JOIN cursos c ON c.idCursos = n.curso_id
+                LEFT JOIN modalidad mc ON mc.idmodalidad = c.modalidad_idmodalidad
+                WHERE n.id = %s
                 LIMIT 1
             """, (novedad_id,))
             fila = cursor.fetchone()
@@ -1655,7 +1808,9 @@ def obtener_o_eliminar_novedad(novedad_id):
                     "alcance": str(fila[5] or "general"),
                     "modalidad_id": fila[6],
                     "anio_objetivo": fila[7],
-                    "curso_id": fila[8]
+                    "curso_id": fila[8],
+                    "modalidad_nombre": str(fila[9] or "").strip(),
+                    "curso_nombre": str(fila[10] or "").strip()
                 }
             }), 200
 
@@ -2911,10 +3066,18 @@ def gestionar_calendario():
 
         if request.method == "GET":
             cursor.execute("""
-                SELECT id, titulo, fecha, hora_inicio, hora_fin, tipo, descripcion, fecha_creada,
-                       alcance, modalidad_id, anio_objetivo, curso_id, COALESCE(version, 1)
-                FROM calendario
-                ORDER BY fecha ASC, hora_inicio ASC, id ASC
+                SELECT
+                    cal.id, cal.titulo, cal.fecha, cal.hora_inicio, cal.hora_fin,
+                    cal.tipo, cal.descripcion, cal.fecha_creada,
+                    cal.alcance, cal.modalidad_id, cal.anio_objetivo, cal.curso_id,
+                    COALESCE(cal.version, 1),
+                    COALESCE(m.nombre_modalidad, mc.nombre_modalidad, '') AS modalidad_nombre,
+                    COALESCE(c.nombre_curso, '') AS curso_nombre
+                FROM calendario cal
+                LEFT JOIN modalidad m ON m.idmodalidad = cal.modalidad_id
+                LEFT JOIN cursos c ON c.idCursos = cal.curso_id
+                LEFT JOIN modalidad mc ON mc.idmodalidad = c.modalidad_idmodalidad
+                ORDER BY cal.fecha ASC, cal.hora_inicio ASC, cal.id ASC
             """)
             filas = cursor.fetchall()
             eventos = [
@@ -2931,7 +3094,9 @@ def gestionar_calendario():
                     "modalidad_id": fila[9],
                     "anio_objetivo": fila[10],
                     "curso_id": fila[11],
-                    "version": int(fila[12] or 1)
+                    "version": int(fila[12] or 1),
+                    "modalidad_nombre": str(fila[13] or "").strip() or ("General" if str(fila[8] or "general") == "general" else ""),
+                    "curso_nombre": str(fila[14] or "").strip()
                 }
                 for fila in filas
             ]
@@ -2986,6 +3151,7 @@ def gestionar_calendario():
             segmentacion["curso_id"]
         ))
         nuevo_id = cursor.lastrowid
+        etiquetas = obtener_etiquetas_segmentacion(cursor, segmentacion)
 
         mensaje_notif = " ".join(parte for parte in [descripcion, f"Fecha: {fecha}", hora_inicio] if parte) or titulo
         resumen_notif = generar_notificaciones_internas(
@@ -3015,7 +3181,9 @@ def gestionar_calendario():
                 "descripcion": descripcion,
                 "fecha_creada": fecha_creada,
                 "version": 1,
-                **segmentacion
+                **segmentacion,
+                "modalidad_nombre": etiquetas["modalidad_nombre"],
+                "curso_nombre": etiquetas["curso_nombre"]
             }
         }), 201
 
@@ -3045,9 +3213,18 @@ def modificar_o_eliminar_evento_calendario(evento_id):
 
         if request.method == "GET":
             cursor.execute("""
-                SELECT id, titulo, fecha, hora_inicio, hora_fin, tipo, descripcion, fecha_creada,
-                       alcance, modalidad_id, anio_objetivo, curso_id, COALESCE(version, 1)
-                FROM calendario WHERE id = %s
+                SELECT
+                    cal.id, cal.titulo, cal.fecha, cal.hora_inicio, cal.hora_fin,
+                    cal.tipo, cal.descripcion, cal.fecha_creada,
+                    cal.alcance, cal.modalidad_id, cal.anio_objetivo, cal.curso_id,
+                    COALESCE(cal.version, 1),
+                    COALESCE(m.nombre_modalidad, mc.nombre_modalidad, '') AS modalidad_nombre,
+                    COALESCE(c.nombre_curso, '') AS curso_nombre
+                FROM calendario cal
+                LEFT JOIN modalidad m ON m.idmodalidad = cal.modalidad_id
+                LEFT JOIN cursos c ON c.idCursos = cal.curso_id
+                LEFT JOIN modalidad mc ON mc.idmodalidad = c.modalidad_idmodalidad
+                WHERE cal.id = %s
             """, (evento_id,))
             fila = cursor.fetchone()
             if not fila:
@@ -3065,7 +3242,9 @@ def modificar_o_eliminar_evento_calendario(evento_id):
                 "modalidad_id": fila[9],
                 "anio_objetivo": fila[10],
                 "curso_id": fila[11],
-                "version": int(fila[12] or 1)
+                "version": int(fila[12] or 1),
+                "modalidad_nombre": str(fila[13] or "").strip(),
+                "curso_nombre": str(fila[14] or "").strip()
             }}), 200
 
         _, _, error_auth = autorizar_personal_administrativo()
@@ -3148,6 +3327,7 @@ def modificar_o_eliminar_evento_calendario(evento_id):
             nueva_version,
             evento_id
         ))
+        etiquetas = obtener_etiquetas_segmentacion(cursor, segmentacion)
 
         resumen_notif = {"destinatarios": 0, "notificaciones_creadas": 0}
         if notificar_cambio:
@@ -3182,7 +3362,9 @@ def modificar_o_eliminar_evento_calendario(evento_id):
                 "tipo": tipo,
                 "descripcion": descripcion,
                 "version": nueva_version,
-                **segmentacion
+                **segmentacion,
+                "modalidad_nombre": etiquetas["modalidad_nombre"],
+                "curso_nombre": etiquetas["curso_nombre"]
             }
         }), 200
 
