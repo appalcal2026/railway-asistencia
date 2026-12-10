@@ -910,7 +910,6 @@ def obtener_destinatarios(cursor, criterios):
         FROM alumno a
         LEFT JOIN usuario u
             ON u.idAlumno = a.idAlumno
-           OR (u.idAlumno IS NULL AND u.email IS NOT NULL AND a.email IS NOT NULL AND LOWER(TRIM(u.email)) = LOWER(TRIM(a.email)))
         LEFT JOIN roles r
             ON r.idINT = u.rol_id
         LEFT JOIN cursos c
