@@ -274,6 +274,7 @@ def obtener_usuario_por_email(email):
 
     return usuario
 
+
 def validar_rol(rol):
     rol = str(rol or "").strip().lower()
 
@@ -382,10 +383,6 @@ def preparar_respuesta_usuario(usuario):
 
 
 def registrar_usuario_institucional_automatico(email, nombre_google="", apellido_google="", password=""):
-    """
-    Crea automáticamente el perfil, usuario (rol ex_alumno) y registro en ex_alumno
-    para cualquier correo válido terminado en @sagradoalcal.edu.ar que aún no exista.
-    """
     cursor = mysql.connection.cursor()
     try:
         cursor.execute("""
@@ -714,6 +711,453 @@ def mis_notificaciones():
             cursor.close()
 
 
+# ============================================================
+# SEGMENTACIÓN Y NOTIFICACIONES INTERNAS (SIN FIREBASE)
+# ============================================================
+
+TIPOS_NOTIFICACION_INTERNA = ("novedad", "evento", "evento_actualizado")
+
+
+def alumno_autenticado_para_notificaciones(user_id, cursor):
+    rol, error = obtener_rol_usuario_actual(user_id)
+    if error:
+        return None, error
+    if rol != "alumno":
+        return None, (jsonify({"error": "Esta sección es exclusiva para alumnos."}), 403)
+    cursor.execute("""
+        SELECT u.idAlumno, COALESCE(p.es_exalumno, 0)
+        FROM usuario u
+        LEFT JOIN perfil p ON p.idperfil = u.perfil_idperfil
+        WHERE u.id = %s
+        LIMIT 1
+    """, (user_id,))
+    fila = cursor.fetchone()
+    if not fila or not fila[0]:
+        return None, (jsonify({"error": "El usuario no tiene un alumno asociado."}), 404)
+    if int(fila[1] or 0) == 1:
+        return None, (jsonify({"error": "Esta sección es exclusiva para alumnos activos."}), 403)
+    return int(fila[0]), None
+
+
+def normalizar_segmentacion(datos):
+    datos = datos or {}
+    alcance = str(datos.get("alcance") or "general").strip().lower()
+    if alcance not in ("general", "segmentada"):
+        raise ValueError("El alcance debe ser general o segmentada.")
+
+    def entero_opcional(campo):
+        valor = datos.get(campo)
+        if valor is None:
+            return None
+        texto = str(valor).strip()
+        if texto == "" or texto.lower() == "null":
+            return None
+        try:
+            numero = int(texto)
+        except (TypeError, ValueError):
+            raise ValueError(f"El filtro {campo} debe ser numérico.")
+        if numero <= 0:
+            raise ValueError(f"El filtro {campo} debe ser mayor que cero.")
+        return numero
+
+    modalidad_id = entero_opcional("modalidad_id")
+    curso_id = entero_opcional("curso_id")
+    anio_objetivo = entero_opcional("anio_objetivo")
+
+    if anio_objetivo is not None and anio_objetivo > 9:
+        raise ValueError("El año objetivo no es válido.")
+
+    if alcance == "general":
+        return {
+            "alcance": "general",
+            "modalidad_id": None,
+            "curso_id": None,
+            "anio_objetivo": None
+        }
+
+    if not any((modalidad_id, curso_id, anio_objetivo)):
+        raise ValueError("Elegí al menos un filtro para una notificación segmentada.")
+
+    return {
+        "alcance": alcance,
+        "modalidad_id": modalidad_id,
+        "curso_id": curso_id,
+        "anio_objetivo": anio_objetivo
+    }
+
+
+def obtener_destinatarios(cursor, criterios):
+    """
+    Calcula los idAlumno destinatarios en MySQL de forma parametrizada.
+    Solo incluye alumnos (no exalumnos).
+    """
+    seg = normalizar_segmentacion(criterios)
+
+    condiciones = [
+        "u.idAlumno IS NOT NULL",
+        "LOWER(TRIM(COALESCE(r.nombre_rol, ''))) = 'alumno'",
+        "(p.es_exalumno IS NULL OR p.es_exalumno = 0)"
+    ]
+    parametros = []
+
+    if seg["alcance"] == "segmentada":
+        if seg["curso_id"] is not None:
+            condiciones.append("a.Cursos_idCursos = %s")
+            parametros.append(seg["curso_id"])
+
+        if seg["modalidad_id"] is not None:
+            condiciones.append("(a.modalidad_idmodalidad = %s OR c.modalidad_idmodalidad = %s)")
+            parametros.extend([seg["modalidad_id"], seg["modalidad_id"]])
+
+        if seg["anio_objetivo"] is not None:
+            condiciones.append("CAST(REGEXP_SUBSTR(TRIM(c.nombre_curso), '^[0-9]+') AS UNSIGNED) = %s")
+            parametros.append(seg["anio_objetivo"])
+
+    sql = f"""
+        SELECT DISTINCT a.idAlumno
+        FROM usuario u
+        INNER JOIN roles r
+            ON r.idINT = u.rol_id
+        INNER JOIN alumno a
+            ON a.idAlumno = u.idAlumno
+        INNER JOIN cursos c
+            ON c.idCursos = a.Cursos_idCursos
+        LEFT JOIN modalidad m
+            ON m.idmodalidad = COALESCE(a.modalidad_idmodalidad, c.modalidad_idmodalidad)
+        LEFT JOIN perfil p
+            ON p.idperfil = COALESCE(u.perfil_idperfil, a.perfil_idperfil)
+        WHERE {" AND ".join(condiciones)}
+        ORDER BY a.idAlumno ASC
+    """
+    cursor.execute(sql, parametros)
+    return [int(fila[0]) for fila in cursor.fetchall() if fila and fila[0] is not None]
+
+
+def obtener_alumnos_destinatarios(cursor, segmentacion):
+    return obtener_destinatarios(cursor, segmentacion)
+
+
+def generar_notificaciones_internas(cursor, tipo, referencia_id, titulo, mensaje, fecha_str, criterios, version_evento=1):
+    """
+    Inserta notificaciones internas en MySQL para los alumnos destinatarios dentro
+    de la transacción activa, respetando la restricción única contra duplicados.
+    """
+    if tipo not in TIPOS_NOTIFICACION_INTERNA:
+        raise ValueError("Tipo de notificación interno no válido.")
+
+    destinatarios = obtener_destinatarios(cursor, criterios)
+    titulo_limpio = str(titulo or "").strip()[:255]
+    mensaje_limpio = str(mensaje or "").strip()
+    fecha_limpia = str(fecha_str or date.today().isoformat()).strip()[:45]
+    ref_int = int(referencia_id)
+    ver_int = int(version_evento or 1)
+
+    insertadas = 0
+    for alumno_id in destinatarios:
+        cursor.execute("""
+            INSERT IGNORE INTO notificacion (
+                titulo,
+                mensaje,
+                fecha,
+                Alumno_idAlumno,
+                tipo,
+                referencia_id,
+                version_evento,
+                leida
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, 0)
+        """, (
+            titulo_limpio,
+            mensaje_limpio,
+            fecha_limpia,
+            alumno_id,
+            tipo,
+            ref_int,
+            ver_int
+        ))
+        if cursor.rowcount > 0:
+            insertadas += int(cursor.rowcount)
+
+    return {
+        "destinatarios": len(destinatarios),
+        "notificaciones_creadas": insertadas
+    }
+
+
+def consultar_notificaciones_alumno(cursor, alumno_id, notificacion_id=None, limit=None, offset=0):
+    filtro_id = " AND n.idnotificacion = %s" if notificacion_id is not None else ""
+    paginacion = " LIMIT %s OFFSET %s" if limit is not None else ""
+
+    params = [alumno_id]
+    if notificacion_id is not None:
+        params.append(notificacion_id)
+    params.append(f" ORDER BY n.idnotificacion DESC{paginacion}")
+    order_and_limit = params.pop()
+
+    sql_params = list(params)
+    if limit is not None:
+        sql_params.extend([int(limit), int(offset)])
+
+    cursor.execute(f"""
+        SELECT
+            n.idnotificacion,
+            n.titulo,
+            n.mensaje,
+            n.fecha,
+            n.tipo,
+            n.referencia_id,
+            n.version_evento,
+            n.leida,
+            n.fecha_lectura,
+            nov.id,
+            nov.titulo,
+            nov.descripcion,
+            nov.fecha_creada,
+            nov.imagen,
+            cal.id,
+            cal.titulo,
+            cal.fecha,
+            cal.hora_inicio,
+            cal.hora_fin,
+            cal.tipo,
+            cal.descripcion,
+            cal.version
+        FROM notificacion n
+        LEFT JOIN novedades nov
+            ON n.tipo = 'novedad' AND nov.id = n.referencia_id
+        LEFT JOIN calendario cal
+            ON n.tipo IN ('evento', 'evento_actualizado', 'calendario')
+           AND cal.id = n.referencia_id
+        WHERE n.Alumno_idAlumno = %s {filtro_id}
+        {order_and_limit}
+    """, sql_params)
+
+    resultado = []
+    for fila in cursor.fetchall():
+        tipo = str(fila[4] or "asistencia")
+        contenido = None
+        if tipo == "novedad" and fila[9] is not None:
+            contenido = {
+                "id": fila[9],
+                "tipo": "novedad",
+                "titulo": fila[10] or "",
+                "descripcion": fila[11] or "",
+                "fecha": str(fila[12] or ""),
+                "imagen": fila[13] or ""
+            }
+        elif tipo in ("evento", "evento_actualizado", "calendario") and fila[14] is not None:
+            contenido = {
+                "id": fila[14],
+                "tipo": tipo,
+                "titulo": fila[15] or "",
+                "fecha": str(fila[16] or ""),
+                "hora_inicio": str(fila[17] or ""),
+                "hora_fin": str(fila[18] or ""),
+                "tipo_evento": fila[19] or "",
+                "descripcion": fila[20] or "",
+                "version": fila[21] if fila[21] is not None else 1
+            }
+
+        resultado.append({
+            "idnotificacion": fila[0],
+            "titulo": fila[1] or "",
+            "mensaje": fila[2] or "",
+            "fecha": str(fila[3] or ""),
+            "tipo": tipo,
+            "referencia_id": fila[5],
+            "version_evento": fila[6] if fila[6] is not None else 1,
+            "leida": bool(fila[7]),
+            "fecha_lectura": str(fila[8] or "") or None,
+            "contenido": contenido
+        })
+    return resultado
+
+
+@app.route("/api/notificaciones", methods=["GET", "OPTIONS"])
+@cross_origin()
+def listar_notificaciones_api():
+    if request.method == "OPTIONS":
+        return "", 200
+    cursor = None
+    try:
+        user_id = obtener_usuario_del_token()
+        if not user_id:
+            return jsonify({"error": "Sesión inválida o vencida."}), 401
+
+        try:
+            page = max(1, int(request.args.get("page", 1)))
+            per_page = min(100, max(1, int(request.args.get("per_page", 20))))
+        except (TypeError, ValueError):
+            return jsonify({"error": "Parámetros de paginación inválidos."}), 400
+
+        offset = (page - 1) * per_page
+
+        cursor = mysql.connection.cursor()
+        alumno_id, error = alumno_autenticado_para_notificaciones(user_id, cursor)
+        if error:
+            return error
+
+        cursor.execute(
+            "SELECT COUNT(*) FROM notificacion WHERE Alumno_idAlumno = %s",
+            (alumno_id,)
+        )
+        total = int((cursor.fetchone() or [0])[0] or 0)
+
+        items = consultar_notificaciones_alumno(
+            cursor, alumno_id, limit=per_page, offset=offset
+        )
+        total_pages = (total + per_page - 1) // per_page if total > 0 else 1
+
+        return jsonify({
+            "notificaciones": items,
+            "paginacion": {
+                "page": page,
+                "per_page": per_page,
+                "total": total,
+                "total_pages": total_pages,
+                "has_more": (offset + len(items)) < total
+            }
+        }), 200
+    except Exception as e:
+        print("ERROR LISTANDO NOTIFICACIONES:", str(e), flush=True)
+        return jsonify({"error": "No se pudieron obtener las notificaciones."}), 500
+    finally:
+        if cursor:
+            cursor.close()
+
+
+@app.route("/api/notificaciones/no-leidas/cantidad", methods=["GET", "OPTIONS"])
+@app.route("/api/notificaciones/no-leidas/count", methods=["GET", "OPTIONS"])
+@cross_origin()
+def contar_notificaciones_no_leidas():
+    if request.method == "OPTIONS":
+        return "", 200
+    cursor = None
+    try:
+        user_id = obtener_usuario_del_token()
+        if not user_id:
+            return jsonify({"error": "Sesión inválida o vencida."}), 401
+        cursor = mysql.connection.cursor()
+        alumno_id, error = alumno_autenticado_para_notificaciones(user_id, cursor)
+        if error:
+            return error
+        cursor.execute(
+            "SELECT COUNT(*) FROM notificacion WHERE Alumno_idAlumno = %s AND leida = 0",
+            (alumno_id,)
+        )
+        cantidad = int((cursor.fetchone() or [0])[0] or 0)
+        return jsonify({"cantidad": cantidad, "no_leidas": cantidad}), 200
+    except Exception as e:
+        print("ERROR CONTANDO NOTIFICACIONES:", str(e), flush=True)
+        return jsonify({"error": "No se pudo consultar el contador."}), 500
+    finally:
+        if cursor:
+            cursor.close()
+
+
+@app.route("/api/notificaciones/leer-todas", methods=["PUT", "PATCH", "OPTIONS"])
+@app.route("/api/notificaciones/leidas", methods=["PUT", "PATCH", "OPTIONS"])
+@cross_origin()
+def marcar_todas_notificaciones_leidas():
+    if request.method == "OPTIONS":
+        return "", 200
+    cursor = None
+    try:
+        user_id = obtener_usuario_del_token()
+        if not user_id:
+            return jsonify({"error": "Sesión inválida o vencida."}), 401
+        cursor = mysql.connection.cursor()
+        alumno_id, error = alumno_autenticado_para_notificaciones(user_id, cursor)
+        if error:
+            return error
+        cursor.execute("""
+            UPDATE notificacion
+            SET leida = 1, fecha_lectura = UTC_TIMESTAMP()
+            WHERE Alumno_idAlumno = %s AND leida = 0
+        """, (alumno_id,))
+        mysql.connection.commit()
+        return jsonify({"actualizadas": cursor.rowcount}), 200
+    except Exception as e:
+        if mysql and getattr(mysql, "connection", None):
+            mysql.connection.rollback()
+        print("ERROR MARCANDO NOTIFICACIONES:", str(e), flush=True)
+        return jsonify({"error": "No se pudieron marcar las notificaciones."}), 500
+    finally:
+        if cursor:
+            cursor.close()
+
+
+@app.route("/api/notificaciones/<int:notificacion_id>/leer", methods=["PUT", "PATCH", "OPTIONS"])
+@app.route("/api/notificaciones/<int:notificacion_id>/leida", methods=["PUT", "PATCH", "OPTIONS"])
+@cross_origin()
+def marcar_notificacion_leida(notificacion_id):
+    if request.method == "OPTIONS":
+        return "", 200
+    cursor = None
+    try:
+        user_id = obtener_usuario_del_token()
+        if not user_id:
+            return jsonify({"error": "Sesión inválida o vencida."}), 401
+        cursor = mysql.connection.cursor()
+        alumno_id, error = alumno_autenticado_para_notificaciones(user_id, cursor)
+        if error:
+            return error
+
+        cursor.execute("""
+            SELECT idnotificacion, leida
+            FROM notificacion
+            WHERE idnotificacion = %s AND Alumno_idAlumno = %s
+            LIMIT 1
+        """, (notificacion_id, alumno_id))
+        fila = cursor.fetchone()
+        if not fila:
+            return jsonify({"error": "Notificación no encontrada."}), 404
+
+        if int(fila[1] or 0) == 0:
+            cursor.execute("""
+                UPDATE notificacion
+                SET leida = 1, fecha_lectura = UTC_TIMESTAMP()
+                WHERE idnotificacion = %s AND Alumno_idAlumno = %s
+            """, (notificacion_id, alumno_id))
+            mysql.connection.commit()
+
+        return jsonify({"mensaje": "Notificación marcada como leída.", "leida": True}), 200
+    except Exception as e:
+        if mysql and getattr(mysql, "connection", None):
+            mysql.connection.rollback()
+        print("ERROR MARCANDO NOTIFICACION:", str(e), flush=True)
+        return jsonify({"error": "No se pudo marcar la notificación."}), 500
+    finally:
+        if cursor:
+            cursor.close()
+
+
+@app.route("/api/notificaciones/<int:notificacion_id>", methods=["GET", "OPTIONS"])
+@cross_origin()
+def obtener_notificacion_api(notificacion_id):
+    if request.method == "OPTIONS":
+        return "", 200
+    cursor = None
+    try:
+        user_id = obtener_usuario_del_token()
+        if not user_id:
+            return jsonify({"error": "Sesión inválida o vencida."}), 401
+        cursor = mysql.connection.cursor()
+        alumno_id, error = alumno_autenticado_para_notificaciones(user_id, cursor)
+        if error:
+            return error
+        items = consultar_notificaciones_alumno(cursor, alumno_id, notificacion_id)
+        if not items:
+            return jsonify({"error": "Notificación no encontrada."}), 404
+        return jsonify(items[0]), 200
+    except Exception as e:
+        print("ERROR OBTENIENDO NOTIFICACION:", str(e), flush=True)
+        return jsonify({"error": "No se pudo obtener la notificación."}), 500
+    finally:
+        if cursor:
+            cursor.close()
+
+
 @app.route("/estadisticas_alumno/<int:id_alumno>", methods=["GET"])
 @cross_origin()
 def estadisticas_alumno(id_alumno):
@@ -997,198 +1441,31 @@ def probar_conexion_db():
         }), 500
 
 
-# ============================================================
-# FIREBASE CLOUD MESSAGING (FCM) - DISPOSITIVOS Y NOVEDADES
-# ============================================================
-
-_firebase_app_inicializado = False
-
-
-def inicializar_firebase_admin():
-    global _firebase_app_inicializado
-    if _firebase_app_inicializado or firebase_admin._apps:
-        _firebase_app_inicializado = True
-        return True
-
-    cred_json = os.environ.get("FIREBASE_CREDENTIALS_JSON", "").strip()
-    cred_path = os.environ.get("FIREBASE_CREDENTIALS_PATH", "").strip()
-
-    try:
-        if cred_json:
-            info = json.loads(cred_json)
-            cred = credentials.Certificate(info)
-            firebase_admin.initialize_app(cred)
-            _firebase_app_inicializado = True
-            return True
-        if cred_path and os.path.isfile(cred_path):
-            cred = credentials.Certificate(cred_path)
-            firebase_admin.initialize_app(cred)
-            _firebase_app_inicializado = True
-            return True
-    except Exception as e:
-        print("AVISO FIREBASE ADMIN:", repr(e), flush=True)
-
-    return False
-
-
-def obtener_tokens_destinatarios_novedad(cursor, alcance="general", modalidad_id="", anio_objetivo="", curso_id=""):
-    alcance_limpio = str(alcance or "general").strip().lower()
-
-    if alcance_limpio != "segmentada":
-        cursor.execute("""
-            SELECT DISTINCT df.fcm_token
-            FROM dispositivos_fcm df
-            INNER JOIN usuario u ON u.id = df.usuario_id
-            WHERE df.activo = 1
-              AND df.fcm_token IS NOT NULL
-              AND TRIM(df.fcm_token) <> ''
-              AND u.idAlumno IS NOT NULL
-        """)
-        return [str(fila[0]).strip() for fila in cursor.fetchall() if fila and fila[0]]
-
-    condiciones = [
-        "df.activo = 1",
-        "df.fcm_token IS NOT NULL",
-        "TRIM(df.fcm_token) <> ''",
-        "u.idAlumno IS NOT NULL"
-    ]
-    params = []
-
-    if str(curso_id or "").strip():
-        condiciones.append("a.Cursos_idCursos = %s")
-        params.append(int(str(curso_id).strip()))
-
-    if str(modalidad_id or "").strip():
-        condiciones.append("c.modalidad_idmodalidad = %s")
-        params.append(int(str(modalidad_id).strip()))
-
-    if str(anio_objetivo or "").strip():
-        condiciones.append("CAST(LEFT(TRIM(c.nombre_curso), 1) AS UNSIGNED) = %s")
-        params.append(int(str(anio_objetivo).strip()))
-
-    sql = f"""
-        SELECT DISTINCT df.fcm_token
-        FROM dispositivos_fcm df
-        INNER JOIN usuario u ON u.id = df.usuario_id
-        INNER JOIN alumno a ON a.idAlumno = u.idAlumno
-        INNER JOIN cursos c ON c.idCursos = a.Cursos_idCursos
-        WHERE {" AND ".join(condiciones)}
-    """
-    cursor.execute(sql, params)
-    return [str(fila[0]).strip() for fila in cursor.fetchall() if fila and fila[0]]
-
-
-def enviar_push_novedad_fcm(cursor, novedad_id, titulo, descripcion, alcance="general", modalidad_id="", anio_objetivo="", curso_id=""):
-    tokens_raw = obtener_tokens_destinatarios_novedad(
-        cursor=cursor,
-        alcance=alcance,
-        modalidad_id=modalidad_id,
-        anio_objetivo=anio_objetivo,
-        curso_id=curso_id
-    )
-    tokens = list(dict.fromkeys(t for t in tokens_raw if t))
-
-    if not tokens:
-        return {"enviadas": 0, "fallidas": 0, "motivo": "sin_tokens"}
-
-    if not inicializar_firebase_admin():
-        return {"enviadas": 0, "fallidas": len(tokens), "motivo": "firebase_no_configurado"}
-
-    enviadas = 0
-    fallidas = 0
-    tokens_invalidos = []
-
-    cuerpo_corto = str(descripcion or "").strip()
-    if len(cuerpo_corto) > 160:
-        cuerpo_corto = cuerpo_corto[:157] + "..."
-
-    for token in tokens:
-        mensaje = messaging.Message(
-            notification=messaging.Notification(
-                title=str(titulo or "Nueva novedad institucional").strip(),
-                body=cuerpo_corto,
-            ),
-            data={
-                "tipo": "novedad",
-                "novedad_id": str(novedad_id),
-                "titulo": str(titulo or "").strip(),
-                "alcance": str(alcance or "general").strip(),
-                "ruta": "/inicio-alumno",
-            },
-            token=token,
-        )
-        try:
-            messaging.send(mensaje)
-            enviadas += 1
-        except Exception as exc:
-            fallidas += 1
-            err_txt = str(exc).lower()
-            if "registration-token-not-registered" in err_txt or "invalid-argument" in err_txt or "not found" in err_txt:
-                tokens_invalidos.append(token)
-            print("ERROR ENVIANDO FCM:", repr(exc), flush=True)
-
-    if tokens_invalidos:
-        placeholders = ", ".join(["%s"] * len(tokens_invalidos))
-        cursor.execute(f"""
-            UPDATE dispositivos_fcm
-            SET activo = 0
-            WHERE fcm_token IN ({placeholders})
-        """, tokens_invalidos)
-        mysql.connection.commit()
-
-    return {"enviadas": enviadas, "fallidas": fallidas}
-
-
-@app.route("/api/dispositivos/fcm", methods=["POST", "OPTIONS"])
-def registrar_dispositivo_fcm():
+@app.route("/api/notificaciones/catalogos", methods=["GET", "OPTIONS"])
+@cross_origin()
+def catalogos_segmentacion_notificaciones():
     if request.method == "OPTIONS":
         return "", 200
-
-    user_id = obtener_usuario_del_token()
-    if not user_id:
-        return jsonify({"error": "La sesión no es válida o venció."}), 401
-
-    datos = request.get_json(silent=True) or {}
-    fcm_token = str(datos.get("fcm_token") or datos.get("token") or "").strip()
-    plataforma = str(datos.get("plataforma") or "android").strip().lower()[:30] or "android"
-
-    if not fcm_token:
-        return jsonify({"error": "El campo fcm_token es obligatorio."}), 400
-
     cursor = None
     try:
         cursor = mysql.connection.cursor()
+        cursor.execute("SELECT idmodalidad, nombre_modalidad FROM modalidad ORDER BY nombre_modalidad")
+        modalidades = [{"id": fila[0], "nombre": fila[1] or ""} for fila in cursor.fetchall()]
         cursor.execute("""
-            SELECT id
-            FROM dispositivos_fcm
-            WHERE fcm_token = %s
-            LIMIT 1
-        """, (fcm_token,))
-        existente = cursor.fetchone()
-
-        if existente:
-            cursor.execute("""
-                UPDATE dispositivos_fcm
-                SET usuario_id = %s,
-                    plataforma = %s,
-                    activo = 1
-                WHERE id = %s
-            """, (user_id, plataforma, existente[0]))
-        else:
-            cursor.execute("""
-                INSERT INTO dispositivos_fcm (usuario_id, fcm_token, plataforma, activo)
-                VALUES (%s, %s, %s, 1)
-            """, (user_id, fcm_token, plataforma))
-
-        mysql.connection.commit()
-        return jsonify({"mensaje": "Dispositivo FCM registrado correctamente."}), 200
-
+            SELECT c.idCursos, c.nombre_curso, c.modalidad_idmodalidad, m.nombre_modalidad
+            FROM cursos c LEFT JOIN modalidad m ON m.idmodalidad = c.modalidad_idmodalidad
+            ORDER BY c.idCursos
+        """)
+        cursos = [{
+            "id": fila[0],
+            "nombre": fila[1] or "",
+            "modalidad_id": fila[2],
+            "modalidad": fila[3] or ""
+        } for fila in cursor.fetchall()]
+        return jsonify({"modalidades": modalidades, "cursos": cursos}), 200
     except Exception as e:
-        if mysql and getattr(mysql, "connection", None):
-            mysql.connection.rollback()
-        print("ERROR REGISTRANDO DISPOSITIVO FCM:", repr(e), flush=True)
-        return jsonify({"error": "No se pudo registrar el dispositivo FCM."}), 500
-
+        print("ERROR CARGANDO CATALOGOS DE SEGMENTACION:", str(e), flush=True)
+        return jsonify({"error": "No se pudieron cargar los cursos y modalidades."}), 500
     finally:
         if cursor:
             cursor.close()
@@ -1208,7 +1485,8 @@ def gestionar_novedades():
 
         if request.method == "GET":
             cursor.execute("""
-                SELECT id, titulo, descripcion, fecha_creada, imagen
+                SELECT id, titulo, descripcion, fecha_creada, imagen,
+                       alcance, modalidad_id, anio_objetivo, curso_id
                 FROM novedades
                 ORDER BY id DESC
             """)
@@ -1219,7 +1497,11 @@ def gestionar_novedades():
                     "titulo": fila[1],
                     "descripcion": fila[2],
                     "fecha_creada": str(fila[3] or ""),
-                    "imagen": str(fila[4] or "")
+                    "imagen": str(fila[4] or ""),
+                    "alcance": str(fila[5] or "general"),
+                    "modalidad_id": fila[6],
+                    "anio_objetivo": fila[7],
+                    "curso_id": fila[8]
                 }
                 for fila in filas
             ]
@@ -1249,11 +1531,21 @@ def gestionar_novedades():
             curso_id = str(datos.get("curso_id") or "").strip()
             archivo = None
 
-        if alcance not in ("general", "segmentada"):
-            alcance = "general"
-
         if not titulo or not descripcion:
             return jsonify({"error": "El título y la descripción son obligatorios."}), 400
+
+        if len(titulo) > 255:
+            return jsonify({"error": "El título no puede superar los 255 caracteres."}), 400
+
+        if len(descripcion) > 255:
+            return jsonify({"error": "La descripción no puede superar los 255 caracteres."}), 400
+
+        segmentacion = normalizar_segmentacion({
+            "alcance": alcance,
+            "modalidad_id": modalidad_id,
+            "anio_objetivo": anio_objetivo,
+            "curso_id": curso_id,
+        })
 
         url_imagen = None
 
@@ -1275,35 +1567,52 @@ def gestionar_novedades():
         fecha_str = date.today().isoformat()
 
         cursor.execute("""
-            INSERT INTO novedades (titulo, descripcion, fecha_creada, imagen)
-            VALUES (%s, %s, %s, %s)
-        """, (titulo, descripcion, fecha_str, url_imagen))
-        mysql.connection.commit()
+            INSERT INTO novedades
+                (titulo, descripcion, fecha_creada, imagen, alcance, modalidad_id, anio_objetivo, curso_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        """, (
+            titulo,
+            descripcion,
+            fecha_str,
+            url_imagen,
+            segmentacion["alcance"],
+            segmentacion["modalidad_id"],
+            segmentacion["anio_objetivo"],
+            segmentacion["curso_id"]
+        ))
         nuevo_id = cursor.lastrowid
 
-        resultado_push = enviar_push_novedad_fcm(
+        resumen_notif = generar_notificaciones_internas(
             cursor=cursor,
-            novedad_id=nuevo_id,
+            tipo="novedad",
+            referencia_id=nuevo_id,
             titulo=titulo,
-            descripcion=descripcion,
-            alcance=alcance,
-            modalidad_id=modalidad_id,
-            anio_objetivo=anio_objetivo,
-            curso_id=curso_id,
+            mensaje=descripcion,
+            fecha_str=fecha_str,
+            criterios=segmentacion,
+            version_evento=1
         )
+        mysql.connection.commit()
 
         return jsonify({
             "mensaje": "Novedad guardada en la base de datos.",
+            "id": nuevo_id,
+            "alumnos_notificados": resumen_notif["notificaciones_creadas"],
+            "destinatarios": resumen_notif["destinatarios"],
             "novedad": {
                 "id": nuevo_id,
                 "titulo": titulo,
                 "descripcion": descripcion,
                 "fecha_creada": fecha_str,
-                "imagen": url_imagen or ""
-            },
-            "notificacion_push": resultado_push
+                "imagen": url_imagen or "",
+                **segmentacion
+            }
         }), 201
 
+    except ValueError as e:
+        if mysql and getattr(mysql, "connection", None):
+            mysql.connection.rollback()
+        return jsonify({"error": str(e)}), 400
     except Exception as e:
         if mysql and getattr(mysql, "connection", None):
             mysql.connection.rollback()
@@ -1315,18 +1624,45 @@ def gestionar_novedades():
             cursor.close()
 
 
-@app.route("/api/novedades/<int:novedad_id>", methods=["DELETE", "OPTIONS"])
-def eliminar_novedad(novedad_id):
+@app.route("/api/novedades/<int:novedad_id>", methods=["GET", "DELETE", "OPTIONS"])
+def obtener_o_eliminar_novedad(novedad_id):
     if request.method == "OPTIONS":
         return "", 200
-
-    _, _, error_auth = autorizar_personal_administrativo()
-    if error_auth:
-        return error_auth
 
     cursor = None
     try:
         cursor = mysql.connection.cursor()
+
+        if request.method == "GET":
+            cursor.execute("""
+                SELECT id, titulo, descripcion, fecha_creada, imagen,
+                       alcance, modalidad_id, anio_objetivo, curso_id
+                FROM novedades
+                WHERE id = %s
+                LIMIT 1
+            """, (novedad_id,))
+            fila = cursor.fetchone()
+            if not fila:
+                return jsonify({"error": "Novedad no encontrada."}), 404
+
+            return jsonify({
+                "novedad": {
+                    "id": fila[0],
+                    "titulo": fila[1],
+                    "descripcion": fila[2],
+                    "fecha_creada": str(fila[3] or ""),
+                    "imagen": str(fila[4] or ""),
+                    "alcance": str(fila[5] or "general"),
+                    "modalidad_id": fila[6],
+                    "anio_objetivo": fila[7],
+                    "curso_id": fila[8]
+                }
+            }), 200
+
+        _, _, error_auth = autorizar_personal_administrativo()
+        if error_auth:
+            return error_auth
+
         cursor.execute("DELETE FROM novedades WHERE id = %s", (novedad_id,))
         mysql.connection.commit()
 
@@ -1338,8 +1674,8 @@ def eliminar_novedad(novedad_id):
     except Exception as e:
         if mysql and getattr(mysql, "connection", None):
             mysql.connection.rollback()
-        print("ERROR EN DELETE /api/novedades:", repr(e), flush=True)
-        return jsonify({"error": f"Error al eliminar la novedad: {str(e)}"}), 500
+        print("ERROR EN /api/novedades/<id>:", repr(e), flush=True)
+        return jsonify({"error": f"Error al procesar la novedad: {str(e)}"}), 500
 
     finally:
         if cursor:
@@ -2546,6 +2882,24 @@ def confirmar_asistencia_mesa_exalumno():
 # ============================================================
 # CALENDARIO - EVENTOS
 # ============================================================
+def _validar_fecha_iso(fecha_str):
+    try:
+        datetime.strptime(fecha_str, "%Y-%m-%d")
+        return True
+    except (ValueError, TypeError):
+        return False
+
+
+def _interpretar_booleano(valor):
+    if isinstance(valor, bool):
+        return valor
+    if isinstance(valor, (int, float)):
+        return valor != 0
+    if isinstance(valor, str):
+        return valor.strip().lower() in ("1", "true", "si", "sí", "on")
+    return False
+
+
 @app.route("/api/calendario", methods=["GET", "POST", "OPTIONS"])
 def gestionar_calendario():
     if request.method == "OPTIONS":
@@ -2557,7 +2911,8 @@ def gestionar_calendario():
 
         if request.method == "GET":
             cursor.execute("""
-                SELECT id, titulo, fecha, hora_inicio, hora_fin, tipo, descripcion, fecha_creada
+                SELECT id, titulo, fecha, hora_inicio, hora_fin, tipo, descripcion, fecha_creada,
+                       alcance, modalidad_id, anio_objetivo, curso_id, COALESCE(version, 1)
                 FROM calendario
                 ORDER BY fecha ASC, hora_inicio ASC, id ASC
             """)
@@ -2571,7 +2926,12 @@ def gestionar_calendario():
                     "hora_fin": str(fila[4] or ""),
                     "tipo": str(fila[5] or "verde"),
                     "descripcion": str(fila[6] or ""),
-                    "fecha_creada": str(fila[7] or "")
+                    "fecha_creada": str(fila[7] or ""),
+                    "alcance": str(fila[8] or "general"),
+                    "modalidad_id": fila[9],
+                    "anio_objetivo": fila[10],
+                    "curso_id": fila[11],
+                    "version": int(fila[12] or 1)
                 }
                 for fila in filas
             ]
@@ -2595,11 +2955,23 @@ def gestionar_calendario():
         if not titulo or not fecha:
             return jsonify({"error": "El título y la fecha son obligatorios."}), 400
 
+        if not _validar_fecha_iso(fecha):
+            return jsonify({"error": "La fecha del evento debe tener formato AAAA-MM-DD válido."}), 400
+
+        if len(titulo) > 150:
+            return jsonify({"error": "El título no puede superar los 150 caracteres."}), 400
+
+        if len(descripcion) > 200:
+            return jsonify({"error": "La descripción no puede superar los 200 caracteres."}), 400
+
+        segmentacion = normalizar_segmentacion(datos)
         fecha_creada = date.today().isoformat()
 
         cursor.execute("""
-            INSERT INTO calendario (titulo, fecha, hora_inicio, hora_fin, tipo, descripcion, fecha_creada)
-            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            INSERT INTO calendario
+                (titulo, fecha, hora_inicio, hora_fin, tipo, descripcion, fecha_creada,
+                 alcance, modalidad_id, anio_objetivo, curso_id, version)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1)
         """, (
             titulo,
             fecha,
@@ -2607,13 +2979,32 @@ def gestionar_calendario():
             hora_fin or None,
             tipo,
             descripcion or None,
-            fecha_creada
+            fecha_creada,
+            segmentacion["alcance"],
+            segmentacion["modalidad_id"],
+            segmentacion["anio_objetivo"],
+            segmentacion["curso_id"]
         ))
-        mysql.connection.commit()
         nuevo_id = cursor.lastrowid
+
+        mensaje_notif = " ".join(parte for parte in [descripcion, f"Fecha: {fecha}", hora_inicio] if parte) or titulo
+        resumen_notif = generar_notificaciones_internas(
+            cursor=cursor,
+            tipo="evento",
+            referencia_id=nuevo_id,
+            titulo=titulo,
+            mensaje=mensaje_notif,
+            fecha_str=fecha_creada,
+            criterios=segmentacion,
+            version_evento=1
+        )
+        mysql.connection.commit()
 
         return jsonify({
             "mensaje": "Evento guardado en el calendario.",
+            "id": nuevo_id,
+            "alumnos_notificados": resumen_notif["notificaciones_creadas"],
+            "destinatarios": resumen_notif["destinatarios"],
             "evento": {
                 "id": nuevo_id,
                 "titulo": titulo,
@@ -2622,10 +3013,16 @@ def gestionar_calendario():
                 "hora_fin": hora_fin,
                 "tipo": tipo,
                 "descripcion": descripcion,
-                "fecha_creada": fecha_creada
+                "fecha_creada": fecha_creada,
+                "version": 1,
+                **segmentacion
             }
         }), 201
 
+    except ValueError as e:
+        if mysql and getattr(mysql, "connection", None):
+            mysql.connection.rollback()
+        return jsonify({"error": str(e)}), 400
     except Exception as e:
         if mysql and getattr(mysql, "connection", None):
             mysql.connection.rollback()
@@ -2637,18 +3034,43 @@ def gestionar_calendario():
             cursor.close()
 
 
-@app.route("/api/calendario/<int:evento_id>", methods=["PUT", "DELETE", "OPTIONS"])
+@app.route("/api/calendario/<int:evento_id>", methods=["GET", "PUT", "DELETE", "OPTIONS"])
 def modificar_o_eliminar_evento_calendario(evento_id):
     if request.method == "OPTIONS":
         return "", 200
 
-    _, _, error_auth = autorizar_personal_administrativo()
-    if error_auth:
-        return error_auth
-
     cursor = None
     try:
         cursor = mysql.connection.cursor()
+
+        if request.method == "GET":
+            cursor.execute("""
+                SELECT id, titulo, fecha, hora_inicio, hora_fin, tipo, descripcion, fecha_creada,
+                       alcance, modalidad_id, anio_objetivo, curso_id, COALESCE(version, 1)
+                FROM calendario WHERE id = %s
+            """, (evento_id,))
+            fila = cursor.fetchone()
+            if not fila:
+                return jsonify({"error": "Evento no encontrado."}), 404
+            return jsonify({"evento": {
+                "id": fila[0],
+                "titulo": fila[1],
+                "fecha": str(fila[2] or ""),
+                "hora_inicio": str(fila[3] or ""),
+                "hora_fin": str(fila[4] or ""),
+                "tipo": str(fila[5] or "verde"),
+                "descripcion": str(fila[6] or ""),
+                "fecha_creada": str(fila[7] or ""),
+                "alcance": str(fila[8] or "general"),
+                "modalidad_id": fila[9],
+                "anio_objetivo": fila[10],
+                "curso_id": fila[11],
+                "version": int(fila[12] or 1)
+            }}), 200
+
+        _, _, error_auth = autorizar_personal_administrativo()
+        if error_auth:
+            return error_auth
 
         if request.method == "DELETE":
             cursor.execute("DELETE FROM calendario WHERE id = %s", (evento_id,))
@@ -2659,6 +3081,18 @@ def modificar_o_eliminar_evento_calendario(evento_id):
 
             return jsonify({"mensaje": "Evento eliminado correctamente."}), 200
 
+        cursor.execute("""
+            SELECT COALESCE(version, 1)
+            FROM calendario
+            WHERE id = %s
+            LIMIT 1
+        """, (evento_id,))
+        fila_actual = cursor.fetchone()
+        if not fila_actual:
+            return jsonify({"error": "Evento no encontrado."}), 404
+
+        version_actual = int(fila_actual[0] or 1)
+
         datos = request.get_json(silent=True) or {}
         titulo = str(datos.get("titulo") or "").strip()
         fecha = str(datos.get("fecha") or "").strip()
@@ -2666,12 +3100,25 @@ def modificar_o_eliminar_evento_calendario(evento_id):
         hora_inicio = "" if tipo == "verde" else str(datos.get("hora_inicio") or "").strip()
         hora_fin = "" if tipo == "verde" else str(datos.get("hora_fin") or "").strip()
         descripcion = str(datos.get("descripcion") or "").strip()
+        notificar_cambio = _interpretar_booleano(datos.get("notificar_cambio"))
 
         if tipo not in ("verde", "rosa", "azul"):
             tipo = "verde"
 
         if not titulo or not fecha:
             return jsonify({"error": "El título y la fecha son obligatorios."}), 400
+
+        if not _validar_fecha_iso(fecha):
+            return jsonify({"error": "La fecha del evento debe tener formato AAAA-MM-DD válido."}), 400
+
+        if len(titulo) > 150:
+            return jsonify({"error": "El título no puede superar los 150 caracteres."}), 400
+
+        if len(descripcion) > 200:
+            return jsonify({"error": "La descripción no puede superar los 200 caracteres."}), 400
+
+        segmentacion = normalizar_segmentacion(datos)
+        nueva_version = version_actual + 1 if notificar_cambio else version_actual
 
         cursor.execute("""
             UPDATE calendario
@@ -2680,7 +3127,12 @@ def modificar_o_eliminar_evento_calendario(evento_id):
                 hora_inicio = %s,
                 hora_fin = %s,
                 tipo = %s,
-                descripcion = %s
+                descripcion = %s,
+                alcance = %s,
+                modalidad_id = %s,
+                anio_objetivo = %s,
+                curso_id = %s,
+                version = %s
             WHERE id = %s
         """, (
             titulo,
@@ -2689,15 +3141,38 @@ def modificar_o_eliminar_evento_calendario(evento_id):
             hora_fin or None,
             tipo,
             descripcion or None,
+            segmentacion["alcance"],
+            segmentacion["modalidad_id"],
+            segmentacion["anio_objetivo"],
+            segmentacion["curso_id"],
+            nueva_version,
             evento_id
         ))
-        mysql.connection.commit()
 
-        if cursor.rowcount == 0:
-            return jsonify({"error": "Evento no encontrado."}), 404
+        resumen_notif = {"destinatarios": 0, "notificaciones_creadas": 0}
+        if notificar_cambio:
+            mensaje_notif = (
+                "Evento actualizado. "
+                + (" ".join(parte for parte in [descripcion, f"Fecha: {fecha}", hora_inicio] if parte) or titulo)
+            )
+            resumen_notif = generar_notificaciones_internas(
+                cursor=cursor,
+                tipo="evento_actualizado",
+                referencia_id=evento_id,
+                titulo=f"Actualización: {titulo}",
+                mensaje=mensaje_notif,
+                fecha_str=date.today().isoformat(),
+                criterios=segmentacion,
+                version_evento=nueva_version
+            )
+
+        mysql.connection.commit()
 
         return jsonify({
             "mensaje": "Evento actualizado correctamente.",
+            "notificado": notificar_cambio,
+            "alumnos_notificados": resumen_notif["notificaciones_creadas"],
+            "destinatarios": resumen_notif["destinatarios"],
             "evento": {
                 "id": evento_id,
                 "titulo": titulo,
@@ -2705,10 +3180,16 @@ def modificar_o_eliminar_evento_calendario(evento_id):
                 "hora_inicio": hora_inicio,
                 "hora_fin": hora_fin,
                 "tipo": tipo,
-                "descripcion": descripcion
+                "descripcion": descripcion,
+                "version": nueva_version,
+                **segmentacion
             }
         }), 200
 
+    except ValueError as e:
+        if mysql and getattr(mysql, "connection", None):
+            mysql.connection.rollback()
+        return jsonify({"error": str(e)}), 400
     except Exception as e:
         if mysql and getattr(mysql, "connection", None):
             mysql.connection.rollback()
@@ -4380,7 +4861,6 @@ def gestionar_articulacion():
             ]
             return jsonify({"articulaciones": articulaciones}), 200
 
-        # POST: Crear nuevo evento / convenio
         if request.content_type and "multipart/form-data" in request.content_type:
             fuente = request.form
             archivo = request.files.get("imagen_file")
@@ -4507,6 +4987,7 @@ def modificar_eliminar_articulacion(art_id):
     finally:
         if cursor:
             cursor.close()
+
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
