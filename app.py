@@ -1770,7 +1770,7 @@ def gestionar_novedades():
             cursor.close()
 
 
-@app.route("/api/novedades/<int:novedad_id>", methods=["GET", "DELETE", "OPTIONS"])
+@app.route("/api/novedades/<int:novedad_id>", methods=["GET", "PUT", "DELETE", "OPTIONS"])
 def obtener_o_eliminar_novedad(novedad_id):
     if request.method == "OPTIONS":
         return "", 200
@@ -1778,6 +1778,7 @@ def obtener_o_eliminar_novedad(novedad_id):
     cursor = None
     try:
         cursor = mysql.connection.cursor()
+        asegurar_esquema_notificaciones(cursor)
 
         if request.method == "GET":
             cursor.execute("""
@@ -1817,14 +1818,112 @@ def obtener_o_eliminar_novedad(novedad_id):
         if error_auth:
             return error_auth
 
-        cursor.execute("DELETE FROM novedades WHERE id = %s", (novedad_id,))
-        mysql.connection.commit()
+        if request.method == "DELETE":
+            cursor.execute("DELETE FROM novedades WHERE id = %s", (novedad_id,))
+            mysql.connection.commit()
 
-        if cursor.rowcount == 0:
+            if cursor.rowcount == 0:
+                return jsonify({"error": "Novedad no encontrada."}), 404
+
+            return jsonify({"mensaje": "Novedad eliminada correctamente."}), 200
+
+        cursor.execute("""
+            SELECT id, titulo, descripcion, fecha_creada, imagen,
+                   alcance, modalidad_id, anio_objetivo, curso_id
+            FROM novedades
+            WHERE id = %s
+            LIMIT 1
+        """, (novedad_id,))
+        actual = cursor.fetchone()
+        if not actual:
             return jsonify({"error": "Novedad no encontrada."}), 404
 
-        return jsonify({"mensaje": "Novedad eliminada correctamente."}), 200
+        if request.content_type and "multipart/form-data" in request.content_type:
+            titulo = str(request.form.get("titulo") if "titulo" in request.form else actual[1] or "").strip()
+            descripcion = str(request.form.get("descripcion") if "descripcion" in request.form else actual[2] or "").strip()
+            imagen_texto = str(request.form.get("imagen") or "").strip()
+            alcance = str(request.form.get("alcance") if "alcance" in request.form else (actual[5] or "general")).strip().lower()
+            modalidad_id = str(request.form.get("modalidad_id") if "modalidad_id" in request.form else (actual[6] or "")).strip()
+            anio_objetivo = str(request.form.get("anio_objetivo") if "anio_objetivo" in request.form else (actual[7] or "")).strip()
+            curso_id = str(request.form.get("curso_id") if "curso_id" in request.form else (actual[8] or "")).strip()
+            archivo = request.files.get("imagen")
+        else:
+            datos = request.get_json(silent=True) or {}
+            titulo = str(datos.get("titulo") if "titulo" in datos else actual[1] or "").strip()
+            descripcion = str(datos.get("descripcion") if "descripcion" in datos else actual[2] or "").strip()
+            imagen_texto = str(datos.get("imagen") or "").strip()
+            alcance = str(datos.get("alcance") if "alcance" in datos else (actual[5] or "general")).strip().lower()
+            modalidad_id = str(datos.get("modalidad_id") if "modalidad_id" in datos else (actual[6] or "")).strip()
+            anio_objetivo = str(datos.get("anio_objetivo") if "anio_objetivo" in datos else (actual[7] or "")).strip()
+            curso_id = str(datos.get("curso_id") if "curso_id" in datos else (actual[8] or "")).strip()
+            archivo = None
 
+        if not titulo or not descripcion:
+            return jsonify({"error": "El título y la descripción son obligatorios."}), 400
+        if len(titulo) > 255 or len(descripcion) > 255:
+            return jsonify({"error": "El título y la descripción no pueden superar los 255 caracteres."}), 400
+
+        segmentacion = normalizar_segmentacion({
+            "alcance": alcance,
+            "modalidad_id": modalidad_id,
+            "anio_objetivo": anio_objetivo,
+            "curso_id": curso_id,
+        })
+
+        url_imagen = actual[4]
+        if archivo and archivo.filename:
+            if not extension_permitida(archivo.filename):
+                return jsonify({"error": "Formato no permitido. Usá png, jpg, jpeg, gif o webp."}), 400
+            ext = archivo.filename.rsplit(".", 1)[1].lower()
+            nombre_archivo = f"{uuid.uuid4().hex}.{ext}"
+            os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+            archivo.save(os.path.join(UPLOAD_FOLDER, nombre_archivo))
+            url_imagen = construir_url_archivo(nombre_archivo)
+        elif imagen_texto.startswith(("https://", "http://")):
+            url_imagen = imagen_texto
+
+        cursor.execute("""
+            UPDATE novedades
+            SET titulo = %s,
+                descripcion = %s,
+                imagen = %s,
+                alcance = %s,
+                modalidad_id = %s,
+                anio_objetivo = %s,
+                curso_id = %s
+            WHERE id = %s
+        """, (
+            titulo,
+            descripcion,
+            url_imagen,
+            segmentacion["alcance"],
+            segmentacion["modalidad_id"],
+            segmentacion["anio_objetivo"],
+            segmentacion["curso_id"],
+            novedad_id
+        ))
+        mysql.connection.commit()
+
+        etiquetas = obtener_etiquetas_segmentacion(cursor, segmentacion)
+
+        return jsonify({
+            "mensaje": "Novedad actualizada correctamente.",
+            "novedad": {
+                "id": novedad_id,
+                "titulo": titulo,
+                "descripcion": descripcion,
+                "fecha_creada": str(actual[3] or ""),
+                "imagen": url_imagen or "",
+                **segmentacion,
+                "modalidad_nombre": etiquetas["modalidad_nombre"],
+                "curso_nombre": etiquetas["curso_nombre"]
+            }
+        }), 200
+
+    except ValueError as e:
+        if mysql and getattr(mysql, "connection", None):
+            mysql.connection.rollback()
+        return jsonify({"error": str(e)}), 400
     except Exception as e:
         if mysql and getattr(mysql, "connection", None):
             mysql.connection.rollback()
